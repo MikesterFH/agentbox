@@ -1,5 +1,5 @@
 # Boots a host with a stub upstream and proves the isolation through the real CLI.
-{ pkgs, agentbox }:
+{ pkgs, agentbox, hostConfig }:
 let
   hosts = [ "api.anthropic.com" "api.github.com" "api.individual.githubcopilot.com" "example.com" "registry.npmjs.org" ];
   pki = pkgs.runCommand "stub-pki" { nativeBuildInputs = [ pkgs.openssl ]; } ''
@@ -53,5 +53,13 @@ pkgs.testers.nixosTest {
     assert "true 1" in out and "writable" in out, out
     alice("test ! -e .local/state/agentbox/*/cache/x")  # overlay writes are thrown away
     machine.fail("su - alice -c 'agentbox prefetch proj'")  # no lockfile: refuses
+
+    # host config from the home-manager module: default backend bwrap, a strict project
+    alice("mkdir -p .config/agentbox customer && cp ${hostConfig} .config/agentbox/config.json")
+    doc = alice("agentbox doctor")
+    assert "project /home/alice/customer: mode=strict" in doc, doc
+    assert alice(f"{ca} agentbox shell customer -- {reg}").strip().endswith("403")
+    assert alice(f"{ca} agentbox shell proj -- {reg}").strip().endswith("200")
+    machine.fail("su - alice -c 'agentbox shell --harness pi proj -- true'")  # pi not enabled
   '';
 }

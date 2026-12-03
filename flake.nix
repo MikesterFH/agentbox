@@ -19,13 +19,27 @@
       };
       forAll = f: lib.genAttrs systems (system: f (pkgsFor system));
     in {
+      homeManagerModules.default = import ./nix/hm-module.nix self;
+
       packages = forAll (pkgs: { default = pkgs.callPackage ./nix/package.nix { }; });
 
       checks = forAll (pkgs:
         let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in
         { pytest = agentbox; }
         // lib.optionalAttrs pkgs.stdenv.isLinux {
-          e2e-bwrap = import ./nix/tests/bwrap.nix { inherit pkgs agentbox; };
+          e2e-bwrap = import ./nix/tests/bwrap.nix {
+            inherit pkgs agentbox;
+            hostConfig = import ./nix/tests/hm-eval.nix {
+              inherit pkgs;
+              module = self.homeManagerModules.default;
+              settings = {
+                enable = true;
+                harnesses = [ "claude-code" "copilot" ];
+                defaultBackend = "bwrap";
+                projects."/home/alice/customer".mode = "strict";
+              };
+            };
+          };
         });
 
       devShells = forAll (pkgs: {

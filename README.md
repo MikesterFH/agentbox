@@ -6,3 +6,96 @@ holds the real logins and lets requests through only to the model provider
 (and, in `registries` mode, GET-only package registries).
 
 Design: `docs/specs/2026-12-03-agentbox-design.md`.
+
+## What it protects against
+
+- **Accidents:** the agent sees the project (read-write at `/work`) and its
+  own per-project home, nothing else: no real `$HOME`, `~/.ssh`, ssh-agent,
+  git credentials, Docker, X11/Wayland or D-Bus.
+- **Exfiltration:** neither the agent nor code it runs (tests, `postinstall`,
+  a prompt injection) can reach any host but the provider's. A request to
+  another host, a non-GET to a registry or GitHub, or a credential that is
+  not agentbox's placeholder is answered with `403` and `x-agentbox: blocked`.
+- **Token theft:** the sandbox only ever holds placeholders. The proxy swaps
+  in the real credential on the way out; Copilot session tokens stay on the
+  host too.
+
+The code does reach the model provider. Whether a customer allows that is a
+contract question.
+
+## Install
+
+As a flake input, with the home-manager module:
+
+```nix
+inputs.agentbox.url = "git+ssh://git@github.com/MikesterFH/agentbox";
+# home-manager:
+imports = [ inputs.agentbox.homeManagerModules.default ];
+programs.agentbox = {
+  enable = true;
+  harnesses = [ "claude-code" "copilot" ];
+  defaultHarness = "claude-code";
+  defaultBackend = "bwrap";            # "microvm" (default) needs /dev/kvm
+  projects."/home/me/dev/client/acme".mode = "strict";
+};
+```
+
+The module writes `~/.config/agentbox/config.json`. Mode and harness come only
+from there or from flags, never from the project.
+
+## Use
+
+```sh
+claude setup-token | agentbox login anthropic          # once per host
+agentbox login github-copilot < pat.txt                # fine-grained PAT, only "Copilot Requests"
+agentbox run                                           # default harness on the current directory
+agentbox run --harness copilot ~/dev/client/acme
+agentbox shell -- npm test                             # same isolation, any command
+agentbox prefetch ~/dev/client/acme                    # strict mode: fill the dependency cache
+agentbox doctor
+```
+
+Credentials live in `~/.config/agentbox/secrets/` (0600), the proxy CA in
+`~/.config/agentbox/ca/`; only the CA certificate enters a sandbox. Session
+state is in `~/.local/state/agentbox/<project hash>/`, with `proxy.log` (one
+line per request, no query strings).
+
+## Modes
+
+- `registries` (default): provider plus GET/HEAD to npm, PyPI, crates.io and
+  GitHub downloads.
+- `strict`: provider only. Run `agentbox prefetch` first: it sees only the
+  lockfiles and manifests, installs with scripts disabled, talks to
+  registries only, and fills a per-project cache. A strict run gets that cache
+  as a throwaway overlay with npm and uv offline.
+
+## Harnesses
+
+| Harness | Provider | Credential |
+|---|---|---|
+| `claude-code` | Anthropic | `claude setup-token` output |
+| `copilot` | GitHub Copilot | fine-grained PAT ("Copilot Requests") |
+| `pi` | GitHub Copilot | same |
+| `opencode` | GitHub Copilot | same |
+
+Anthropic's terms limit subscription logins to its own clients, so pi and
+opencode use the Copilot provider.
+
+## Backends
+
+- `microvm` (default): a microVM per session. Needs `/dev/kvm`; without it
+  agentbox stops and names `--backend bwrap`, never falls back silently.
+- `bwrap`: bubblewrap with every namespace unshared. Linux/WSL only. Weaker:
+  the agent shares the host kernel.
+
+## Not covered
+
+Native Windows (use WSL), a macOS Seatbelt backend, git push from inside (push
+from the host), and a repo-side config file.
+
+## Development
+
+```sh
+nix develop -c pytest -q                       # unit tests
+nix flake check                                # package + VM end-to-end test (Linux)
+```
