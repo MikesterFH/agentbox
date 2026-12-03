@@ -38,7 +38,7 @@ def home_files_for(h: Harness, litellm: dict | None) -> dict[str, str]:
     """The harness's fixed files plus, when LiteLLM is active, its provider entry.
     litellm: {"url": ..., "models": [...]}; the key in it is only ever the placeholder."""
     files = dict(h.home_files)
-    if not litellm:
+    if not litellm or "models" not in litellm:  # only cli.activate fills in the models
         return files
     base = litellm["url"].rstrip("/") + "/v1"
     if h.name == "pi":

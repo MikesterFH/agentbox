@@ -162,3 +162,8 @@ def test_no_login_at_all_names_both(host, capsys):
     assert cli.main(["run", "--backend", "bwrap", str(host / "p")]) != 0
     err = capsys.readouterr().err
     assert "agentbox login github-copilot" in err and "agentbox login litellm" in err
+
+
+def test_unactivated_litellm_config_adds_nothing():
+    # prefetch resolves a session without cli.activate: the config has no model list yet
+    assert ".pi/agent/models.json" not in home_files_for(HARNESSES["pi"], {"url": "https://litellm.corp.example"})
