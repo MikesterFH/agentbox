@@ -10,6 +10,17 @@ from . import secrets
 from .config import BACKENDS, MODES, default_config_path, load_config, resolve
 
 
+def install_signal_handlers() -> None:
+    """SIGTERM/SIGHUP unwind like Ctrl-C, so every finally block stops the proxy, VM and virtiofsd."""
+    import signal
+
+    def _raise(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _raise)
+
+
 def kvm_available() -> bool:
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
@@ -92,6 +103,7 @@ def _start(args, cmd) -> int:
 
 
 def main(argv=None) -> int:
+    install_signal_handlers()
     args = _parser().parse_args(argv)
     if args.command == "login":
         return _login(args.provider)

@@ -71,7 +71,9 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
                 raise MicrovmError("virtiofsd did not start (its sandbox needs unprivileged user namespaces; "
                                    "on Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0)")
             time.sleep(0.05)
-        vm = subprocess.call(cmds["runner"], cwd=run)
+        runner = subprocess.Popen(cmds["runner"], cwd=run)
+        daemons.append(runner)  # stopped below on any exit, signals included
+        vm = runner.wait()
         try:  # guest-written: never follow a symlink, never trust the content
             fd = os.open(exit_file, os.O_RDONLY | os.O_NOFOLLOW)
             with os.fdopen(fd) as f:
@@ -79,7 +81,12 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
         except (OSError, ValueError):
             return vm or 1
     finally:
+        for d in reversed(daemons):
+            if d.poll() is None:
+                d.terminate()
         for d in daemons:
-            d.terminate()
-        for d in daemons:
-            d.wait()
+            try:
+                d.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                d.kill()
+                d.wait()

@@ -20,7 +20,10 @@ for _ in $(seq 50); do curl -sk https://127.0.0.1 >/dev/null && break; sleep 0.1
 export HOME=$t/home AGENTBOX_CONFIG_DIR=$t/home/.config/agentbox AGENTBOX_UPSTREAM_CA=$t/ca.pem
 mkdir -p "$HOME/proj" && cp "$here/../../docs/specs/spike-checks.sh" "$HOME/proj/checks.sh"
 echo sk-ant-oat01-DUMMYREAL | "$agentbox" login anthropic
-out=$(timeout 600 "$agentbox" shell --backend microvm "$HOME/proj" -- bash checks.sh 2>&1 | tee /dev/stderr)
+# script(1) gives the VM's serial console a terminal; the whole console lands in console.log.
+cmd="$(printf '%q ' "$agentbox" shell --backend microvm "$HOME/proj" -- bash checks.sh)"
+timeout --kill-after=30 600 script -qefc "$cmd" "$t/console.log" </dev/null >/dev/null 2>&1 || echo "agentbox exited with $?"
+out=$(tr -d '\r' < "$t/console.log")
 
 fail=0
 grep -q FAIL <<<"$out" && { echo "FAIL: a check failed"; fail=1; }
@@ -28,4 +31,8 @@ grep -q FAIL <<<"$out" && { echo "FAIL: a check failed"; fail=1; }
 grep -q -- '-> 200' <<<"$out" || { echo "FAIL: placeholder request did not reach the upstream"; fail=1; }
 grep -q 'auth=Bearer sk-ant-oat01-DUMMYREAL' stub.log || { echo "FAIL: real secret not swapped in"; fail=1; }
 grep -qE 'placeholder|example.com|/gists' stub.log && { echo "FAIL: blocked or placeholder request reached upstream"; fail=1; }
+if [ $fail != 0 ]; then
+  echo "---- VM console (last 150 lines) ----"; tail -150 <<<"$out"
+  echo "---- stub log ----"; cat stub.log 2>/dev/null || true
+fi
 exit $fail
