@@ -26,7 +26,7 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _wait_for(ready, proc: subprocess.Popen, what: str, timeout=20.0) -> None:
+def _wait_for(ready, proc: subprocess.Popen, what: str, timeout=60.0) -> None:
     end = time.monotonic() + timeout
     while not ready():
         if proc.poll() is not None or time.monotonic() > end:

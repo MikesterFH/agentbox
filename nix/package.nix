@@ -1,4 +1,4 @@
-{ lib, python3Packages, bubblewrap, socat, claude-code, pi-coding-agent, github-copilot-cli, opencode }:
+{ lib, python3Packages, bubblewrap, socat, bashInteractive, coreutils, curl, git, gnugrep, gnused, findutils, gawk, which, claude-code, pi-coding-agent, github-copilot-cli, opencode }:
 
 python3Packages.buildPythonApplication {
   pname = "agentbox";
@@ -12,9 +12,13 @@ python3Packages.buildPythonApplication {
   dependencies = [ python3Packages.mitmproxy ];
   nativeCheckInputs = [ python3Packages.pytestCheckHook ];
 
-  # Host tools and the pinned harnesses; the sandbox gets this PATH's store paths.
   makeWrapperArgs = [
-    "--prefix" "PATH" ":" "${lib.makeBinPath [ bubblewrap socat claude-code pi-coding-agent github-copilot-cli opencode ]}"
+    "--prefix" "PATH" ":" "${lib.makeBinPath [ bubblewrap socat ]}"
+    # PATH inside the sandbox: the harnesses plus a minimal shell userland.
+    "--set-default" "AGENTBOX_SANDBOX_PATH" (lib.makeBinPath [
+      claude-code pi-coding-agent github-copilot-cli opencode
+      bashInteractive coreutils socat curl git gnugrep gnused findutils gawk which
+    ])
   ];
 
   meta.mainProgram = "agentbox";

@@ -1,0 +1,47 @@
+# Boots a host with a stub upstream and proves the isolation through the real CLI.
+{ pkgs, agentbox }:
+let
+  hosts = [ "api.anthropic.com" "api.github.com" "api.individual.githubcopilot.com" "example.com" "registry.npmjs.org" ];
+  pki = pkgs.runCommand "stub-pki" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir $out && cd $out
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=stub-ca -keyout ca.key -out ca.pem
+    openssl req -newkey rsa:2048 -nodes -subj /CN=stub -keyout key.pem -out req.csr
+    printf 'subjectAltName=${pkgs.lib.concatMapStringsSep "," (h: "DNS:" + h) hosts}\n' > ext
+    openssl x509 -req -in req.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 3650 -extfile ext -out cert.pem
+  '';
+in
+pkgs.testers.nixosTest {
+  name = "agentbox-bwrap";
+  nodes.machine = { ... }: {
+    virtualisation.memorySize = 2048;
+    networking.hosts."127.0.0.1" = hosts;
+    users.users.alice = { isNormalUser = true; };
+    environment.systemPackages = [ agentbox ];
+    systemd.services.stub = {
+      wantedBy = [ "multi-user.target" ];
+      script = "${pkgs.python3}/bin/python3 ${./stub-upstream.py} ${pki}/cert.pem ${pki}/key.pem /tmp/stub.log";
+    };
+  };
+  testScript = ''
+    machine.wait_for_unit("stub.service")
+    machine.wait_for_open_port(443)
+
+    def alice(cmd):
+        return machine.succeed(f"su - alice -c '{cmd}'")
+
+    alice("mkdir -p proj && echo sk-ant-oat01-DUMMYREAL | agentbox login anthropic")
+    machine.succeed("cp ${../../docs/specs/spike-checks.sh} /home/alice/proj/checks.sh && chown alice /home/alice/proj/checks.sh")
+    out = alice("AGENTBOX_UPSTREAM_CA=${pki}/ca.pem agentbox shell --backend bwrap proj -- bash checks.sh")
+    print(out)
+    assert "FAIL" not in out, out
+    assert out.count("ok ") >= 7, out
+    assert "-> 200" in out, "placeholder request did not reach the upstream"
+
+    seen = machine.succeed("cat /tmp/stub.log")
+    print(seen)
+    assert "auth=Bearer sk-ant-oat01-DUMMYREAL" in seen, "real secret was not swapped in"
+    assert "placeholder" not in seen, "a placeholder reached the upstream"
+    assert "example.com" not in seen and "/gists" not in seen and "/user" not in seen, "a blocked request reached the upstream"
+    alice("test ! -e proj/.ssh && ls -la proj")
+  '';
+}
