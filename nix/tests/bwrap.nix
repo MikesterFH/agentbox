@@ -34,7 +34,7 @@ pkgs.testers.nixosTest {
         return machine.succeed(f"su - alice -c '{cmd}'")
 
     alice("mkdir -p proj && echo sk-ant-oat01-DUMMYREAL | agentbox login anthropic")
-    machine.succeed("cp ${../../docs/specs/spike-checks.sh} /home/alice/proj/checks.sh && chown alice /home/alice/proj/checks.sh")
+    machine.succeed("cp ${./isolation-checks.sh} /home/alice/proj/checks.sh && chown alice /home/alice/proj/checks.sh")
     out = alice("AGENTBOX_UPSTREAM_CA=${pki}/ca.pem agentbox shell --backend bwrap proj -- bash checks.sh")
     print(out)
     assert "FAIL" not in out, out

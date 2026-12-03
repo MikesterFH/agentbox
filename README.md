@@ -6,8 +6,6 @@ holds the real logins and lets requests through only to the model provider
 (and, in `registries` mode, GET-only package registries).
 A company LiteLLM gateway can be a provider too.
 
-Design: `docs/specs/2026-12-03-agentbox-design.md`.
-
 ## What it protects against
 
 - **Accidents:** the agent sees the project (read-write at `/work`) and its
@@ -106,3 +104,7 @@ from the host), and a repo-side config file.
 nix develop -c pytest -q                       # unit tests
 nix flake check                                # package + VM end-to-end test (Linux)
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
