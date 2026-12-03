@@ -19,6 +19,7 @@ class HostConfig:
     default_mode: str = "registries"
     projects: dict[str, dict] = field(default_factory=dict)
     litellm: dict | None = None  # {"url", "caFile"?}
+    home_seed: Path | None = None  # host dir copied into every sandbox home at start
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class Session:
     state_dir: Path
     # Host LiteLLM config; after cli.activate also its "models", or None when not usable.
     litellm: dict | None = None
+    home_seed: Path | None = None
 
 
 def default_config_path() -> Path:
@@ -48,6 +50,7 @@ def load_config(path: Path) -> HostConfig:
         default_mode=d.get("defaultMode", base.default_mode),
         projects={str(Path(k).resolve()): v for k, v in d.get("projects", {}).items()},
         litellm=_litellm(d.get("litellm")),
+        home_seed=Path(d["homeSeed"]) if d.get("homeSeed") else None,
     )
 
 
@@ -79,4 +82,5 @@ def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | 
     m = _pick("mode", mode or over.get("mode") or cfg.default_mode, MODES)
     key = hashlib.sha256(str(project).encode()).hexdigest()[:16]
     state = Path.home() / ".local/state/agentbox" / key / h
-    return Session(project, HARNESSES[h], b, m, state, cfg.litellm if "litellm" in HARNESSES[h].providers else None)
+    return Session(project, HARNESSES[h], b, m, state, cfg.litellm if "litellm" in HARNESSES[h].providers else None,
+                   cfg.home_seed)

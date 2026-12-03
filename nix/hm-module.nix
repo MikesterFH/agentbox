@@ -51,6 +51,14 @@ in
       example = { url = "https://litellm.corp.example"; };
       description = "A company LiteLLM gateway for pi and opencode; its key: agentbox login litellm.";
     };
+    homeSeed = lib.mkOption {
+      type = lib.types.nullOr lib.types.str; default = null;
+      example = "/home/me/.apm/agentbox-seed";
+      description = ''
+        Absolute host directory copied into every sandbox home at session start, e.g. skills and
+        instructions for the harnesses. Copied, not mounted; never put credentials in it.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -59,11 +67,15 @@ in
         message = "programs.agentbox.defaultHarness (${cfg.defaultHarness}) must be one of programs.agentbox.harnesses"; }
       { assertion = lib.all (lib.hasPrefix "/") (lib.attrNames cfg.projects);
         message = "programs.agentbox.projects keys must be absolute paths"; }
+      { assertion = cfg.homeSeed == null || lib.hasPrefix "/" cfg.homeSeed;
+        message = "programs.agentbox.homeSeed must be an absolute path"; }
     ];
     home.packages = [ cfg.package ];
     xdg.configFile."agentbox/config.json".text = builtins.toJSON ({
       inherit (cfg) harnesses defaultHarness defaultBackend defaultMode;
       projects = lib.mapAttrs (_: p: lib.filterAttrs (_: v: v != null) p) cfg.projects;
+    } // lib.optionalAttrs (cfg.homeSeed != null) {
+      inherit (cfg) homeSeed;
     } // lib.optionalAttrs (cfg.litellm != null) {
       litellm = { inherit (cfg.litellm) url; }
         // lib.optionalAttrs (cfg.litellm.caFile != null) { caFile = "${cfg.litellm.caFile}"; };
