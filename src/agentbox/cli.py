@@ -25,9 +25,13 @@ def kvm_available() -> bool:
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
-# The fallback each host is told about when its chosen backend cannot run.
-WEAKER = "seatbelt" if sys.platform == "darwin" else "bwrap"
+HOST = sys.platform  # a module attribute, so tests can pin the platform
 PLATFORM = {"bwrap": "linux", "seatbelt": "darwin"}
+
+
+def weaker() -> str:
+    """The backend a host is told about when its chosen one cannot run."""
+    return "seatbelt" if HOST == "darwin" else "bwrap"
 
 
 def _session_flags(p):
@@ -107,10 +111,10 @@ def _start(args, cmd) -> int:
         s = resolve(load_config(default_config_path()), Path(args.dir), args.harness, args.backend, args.mode)
     except ValueError as e:
         return _err(str(e))
-    if s.backend in PLATFORM and not sys.platform.startswith(PLATFORM[s.backend]):
-        return _err(f"backend {s.backend} does not run on {sys.platform}; use --backend {WEAKER}")
+    if s.backend in PLATFORM and not HOST.startswith(PLATFORM[s.backend]):
+        return _err(f"backend {s.backend} does not run on {HOST}; use --backend {weaker()}")
     if s.backend == "microvm" and not kvm_available():
-        return _err(f"backend microvm needs /dev/kvm, which this host lacks; use --backend {WEAKER} "
+        return _err(f"backend microvm needs /dev/kvm, which this host lacks; use --backend {weaker()} "
                     "(weaker isolation: a shared kernel)")
     if s.backend == "seatbelt" and s.mode == "strict":
         return _err("strict mode is not supported by the seatbelt backend yet")

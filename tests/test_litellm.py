@@ -107,6 +107,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
     (tmp_path / "cfg").mkdir()
     (tmp_path / "p").mkdir()
+    monkeypatch.setattr(cli, "HOST", "linux")  # run --backend bwrap below, also when built on a Mac
     return tmp_path
 
 

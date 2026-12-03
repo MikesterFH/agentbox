@@ -53,6 +53,13 @@ def test_quotes_are_escaped(tmp_path):
 
 def test_seatbelt_refused_off_macos(env, monkeypatch, capsys):
     home, _, _, _ = env
-    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli, "HOST", "linux")
     assert cli.main(["run", "--backend", "seatbelt", str(home / "dev/customer")]) != 0
     assert "does not run on linux" in capsys.readouterr().err
+
+
+def test_bwrap_on_macos_names_seatbelt(env, monkeypatch, capsys):
+    home, _, _, _ = env
+    monkeypatch.setattr(cli, "HOST", "darwin")
+    assert cli.main(["run", "--backend", "bwrap", str(home / "dev/customer")]) != 0
+    assert "use --backend seatbelt" in capsys.readouterr().err

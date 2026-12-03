@@ -9,6 +9,7 @@ from agentbox import cli
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "HOST", "linux")  # these tests use the Linux backends, also when built on a Mac
     return tmp_path
 
 
