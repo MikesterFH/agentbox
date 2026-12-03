@@ -69,9 +69,31 @@ def _doctor() -> int:
     for p in secrets.PROVIDERS:
         print(f"login {p}: {'stored' if p in have else 'missing'}")
     cfg = load_config(default_config_path())
+    if cfg.litellm:
+        print(f"litellm: {cfg.litellm['url']}")
     for path, over in sorted(cfg.projects.items()):
         print(f"project {path}: {', '.join(f'{k}={v}' for k, v in over.items())}")
     return 0
+
+
+def activate(s):
+    """The session with LiteLLM's model list filled in (or dropped), and the providers it may use:
+    those of the harness with a login here; LiteLLM also needs its URL in the host config."""
+    from dataclasses import replace
+
+    from . import litellm
+    have = secrets.load_all()
+    providers = [p for p in s.harness.providers if p in have and (p != "litellm" or s.litellm)]
+    if "litellm" in providers:
+        try:
+            models = litellm.fetch_models(s.litellm["url"], have["litellm"], s.litellm.get("caFile"))
+            s = replace(s, litellm={**s.litellm, "models": models})
+        except Exception as e:  # unreachable without VPN, for one: the other provider still works
+            print(f"agentbox: litellm unavailable ({e}); starting without it", file=sys.stderr)
+            providers.remove("litellm")
+    if "litellm" not in providers:
+        s = replace(s, litellm=None)
+    return s, tuple(providers)
 
 
 def _start(args, cmd) -> int:
@@ -82,9 +104,10 @@ def _start(args, cmd) -> int:
     if s.backend == "microvm" and not kvm_available():
         return _err("backend microvm needs /dev/kvm, which this host lacks; use --backend bwrap "
                     "(weaker isolation: a shared kernel)")
-    missing = [p for p in s.harness.providers if p not in secrets.load_all()]
-    if missing:
-        return _err(f"no credential for {missing[0]}; run: agentbox login {missing[0]}")
+    s, providers = activate(s)
+    if not providers:
+        return _err("no usable provider; run one of: "
+                    + ", ".join(f"agentbox login {p}" for p in s.harness.providers))
     from .session import run_session
     cmd = cmd or list(s.harness.command)
     if s.backend == "bwrap":
@@ -93,13 +116,14 @@ def _start(args, cmd) -> int:
         from .backends.bwrap import bwrap_argv
         from .prefetch import cache_dir
         cache = cache_dir(s) if s.mode == "strict" else None
-        return run_session(s, cmd, lambda sess, sock, ca, c: subprocess.call(bwrap_argv(sess, sock, ca, [], c, cache=cache)))
+        return run_session(s, cmd, lambda sess, sock, ca, c: subprocess.call(bwrap_argv(sess, sock, ca, [], c, cache=cache)),
+                           providers=providers)
     from .backends import microvm
     try:
         microvm.microvm_cmd(s, Path("/nonexistent"))  # fail before the proxy starts
     except microvm.MicrovmError as e:
         return _err(str(e))
-    return run_session(s, cmd, microvm.launch)
+    return run_session(s, cmd, microvm.launch, providers=providers)
 
 
 def main(argv=None) -> int:

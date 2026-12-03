@@ -1,7 +1,7 @@
 # Boots a host with a stub upstream and proves the isolation through the real CLI.
 { pkgs, agentbox, hostConfig }:
 let
-  hosts = [ "api.anthropic.com" "api.github.com" "api.individual.githubcopilot.com" "example.com" "registry.npmjs.org" ];
+  hosts = [ "api.anthropic.com" "api.github.com" "api.individual.githubcopilot.com" "example.com" "registry.npmjs.org" "litellm.corp.example" ];
   pki = pkgs.runCommand "stub-pki" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir $out && cd $out
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=stub-ca -keyout ca.key -out ca.pem
@@ -9,6 +9,10 @@ let
     printf 'subjectAltName=${pkgs.lib.concatMapStringsSep "," (h: "DNS:" + h) hosts}\n' > ext
     openssl x509 -req -in req.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 3650 -extfile ext -out cert.pem
   '';
+  litellmConfig = pkgs.writeText "litellm.json" (builtins.toJSON {
+    harnesses = [ "pi" ]; defaultHarness = "pi"; defaultBackend = "bwrap";
+    litellm = { url = "https://litellm.corp.example"; caFile = "${pki}/ca.pem"; };
+  });
 in
 pkgs.testers.nixosTest {
   name = "agentbox-bwrap";
@@ -64,5 +68,17 @@ pkgs.testers.nixosTest {
     assert alice(f"{ca} agentbox shell customer/frontend -- {reg}").strip().endswith("403:000")  # subdir stays strict
     assert alice(f"{ca} agentbox shell proj -- {reg}").strip().endswith(":200")
     machine.fail("su - alice -c 'agentbox shell --harness pi proj -- true'")  # pi not enabled
+
+    # LiteLLM for pi: company CA from caFile (no AGENTBOX_UPSTREAM_CA), models from /v1/models
+    alice("install -m 600 ${litellmConfig} .config/agentbox/config.json")
+    alice("echo sk-litellm-DUMMYREAL | agentbox login litellm")
+    models = alice("agentbox shell proj -- cat /home/agent/.pi/agent/models.json")
+    assert "stub-model" in models and "sk-agentbox-litellm-placeholder" in models and "DUMMYREAL" not in models, models
+    post = "curl -s -o /dev/null -w %{http_code} -X POST -H \"Authorization: Bearer KEY\" https://litellm.corp.example/v1/chat/completions"
+    assert alice("agentbox shell proj -- " + post.replace("KEY", "sk-agentbox-litellm-placeholder")).strip() == "200"
+    assert alice("agentbox shell proj -- " + post.replace("KEY", "sk-stolen")).strip() == "403"
+    seen = machine.succeed("cat /tmp/stub.log")
+    assert "POST litellm.corp.example/v1/chat/completions auth=Bearer sk-litellm-DUMMYREAL" in seen, seen
+    assert "sk-stolen" not in seen and "litellm-placeholder" not in seen, seen
   '';
 }

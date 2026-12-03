@@ -9,6 +9,8 @@ class H(http.server.BaseHTTPRequestHandler):
         with open(LOG, "a") as f:
             f.write(f"{self.command} {self.headers.get('host')}{self.path} auth={self.headers.get('authorization')}\n")
         body = b'{"token": "tid=STUBSESSION"}' if "copilot_internal" in self.path else b"{}"
+        if self.path == "/v1/models":  # LiteLLM's model list
+            body = b'{"data": [{"id": "stub-model"}]}'
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))

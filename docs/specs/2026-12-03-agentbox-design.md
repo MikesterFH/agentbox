@@ -126,6 +126,30 @@ through a unix socket (bwrap) or vsock (microVM), bridged to
 - **Log**: one line per request (verdict, method, host, path without query)
   in the session's state dir.
 
+### LiteLLM (added 2026-12-03)
+
+A company's LiteLLM gateway is a third provider, `litellm`, for pi and
+opencode only; claude-code always uses its own subscription. Decided with
+the user: pi and opencode may use GitHub Copilot and LiteLLM side by side.
+
+- Host config `litellm = { url; caFile? }` (home-manager:
+  `programs.agentbox.litellm`), kept in the machine's private config, never
+  in a repo. Key: `agentbox login litellm` (a LiteLLM virtual key).
+- The proxy allows exactly the host of `url`, any method, and swaps the
+  placeholder `sk-agentbox-litellm-placeholder` for the real key.
+- At session start the host fetches `/v1/models` with the real key and
+  writes the provider entry pi (`~/.pi/agent/models.json`) and opencode
+  (`opencode.json`, `@ai-sdk/openai-compatible`) need. No model list to
+  maintain; if LiteLLM is unreachable (no VPN) the session starts without
+  it and says so.
+- A harness starts with the providers it has logins for; with none it
+  stops and names the `agentbox login` commands.
+- `caFile` is added to the public CAs for every upstream the proxy and the
+  model fetch verify. Both accept a CA without key usage (Python's strict
+  X.509 mode is off), so they agree on what is reachable.
+- Approaches: a model list in the host config was rejected, it goes stale
+  whenever the gateway changes. Not covered: an upstream company HTTP proxy.
+
 ### Secrets and CA
 
 - Real credentials: `agentbox login` stores them in `~/.config/agentbox/`
