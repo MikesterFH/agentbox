@@ -99,7 +99,8 @@ def activate(s):
             models = litellm.fetch_models(s.litellm["url"], have["litellm"], s.litellm.get("caFile"))
             s = replace(s, litellm={**s.litellm, "models": models})
         except Exception as e:  # unreachable without VPN, for one: the other provider still works
-            print(f"agentbox: litellm unavailable ({e}); starting without it", file=sys.stderr)
+            print(f"agentbox: litellm unavailable at {s.litellm['url']}/v1/models ({e}); starting without it",
+                  file=sys.stderr)
             providers.remove("litellm")
     if "litellm" not in providers:
         s = replace(s, litellm=None)

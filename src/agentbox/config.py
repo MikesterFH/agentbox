@@ -47,8 +47,15 @@ def load_config(path: Path) -> HostConfig:
         default_backend=d.get("defaultBackend", base.default_backend),
         default_mode=d.get("defaultMode", base.default_mode),
         projects={str(Path(k).resolve()): v for k, v in d.get("projects", {}).items()},
-        litellm=d.get("litellm"),
+        litellm=_litellm(d.get("litellm")),
     )
+
+
+def _litellm(ll: dict | None) -> dict | None:
+    """The base URL without a trailing /v1, which agentbox appends itself."""
+    if not ll:
+        return ll
+    return {**ll, "url": ll["url"].rstrip("/").removesuffix("/v1")}
 
 
 def _pick(name: str, value: str, allowed) -> str:
