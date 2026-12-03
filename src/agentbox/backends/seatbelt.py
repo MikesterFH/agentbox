@@ -24,7 +24,19 @@ def _q(p) -> str:
     return '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def profile(home: Path, project: Path, state: Path, ca: Path, port: int) -> str:
+def opencode_cmd(port: int) -> list[str]:
+    """opencode's TUI talks to a local server; on the shared loopback it gets a fixed port, so the
+    profile can open exactly that one (its own random port would need all of localhost).
+    A per-session password keeps the host's other processes off it."""
+    return ["bash", "-c",
+            "export OPENCODE_SERVER_PASSWORD=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \\n'); "
+            "export OPENCODE_PASSWORD=$OPENCODE_SERVER_PASSWORD; "
+            f"opencode serve --hostname 127.0.0.1 --port {port} >/dev/null 2>&1 & trap 'kill $!' EXIT; "
+            f"for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null && break; sleep 0.1; done; "
+            f'opencode --server http://127.0.0.1:{port} "$@"', "_"]
+
+
+def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_ports: tuple[int, ...] = ()) -> str:
     """All paths real (resolved): Seatbelt matches /private/var, never the /var symlink."""
     # stat on each ancestor of project and state: realpath() in node and python walks them.
     ancestors = sorted({str(a) for p in (project, state) for a in p.parents if a.is_relative_to(home)})
@@ -45,16 +57,20 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int) -> str:
         '(allow file-read* file-write* file-ioctl (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")'
         ' (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (subpath "/dev/fd"))',
         f'(allow network-outbound (remote ip "localhost:{port}"))',
+        # a server the agent runs for itself (opencode): only this port, never the host's other services
+        *(f'(allow network-bind network-inbound (local ip "localhost:{p}"))\n'
+          f'(allow network-outbound (remote ip "localhost:{p}"))' for p in local_ports),
     ]) + "\n"
 
 
-def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str]) -> tuple[list[str], dict[str, str]]:
+def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str],
+                  local_ports: tuple[int, ...] = ()) -> tuple[list[str], dict[str, str]]:
     """argv and the complete (cleared) environment for one sandboxed command."""
     home, project, state = Path.home().resolve(), session.project.resolve(), session.state_dir.resolve()
     ca = Path(ca_cert).resolve()
     env = {"PATH": sandbox_path(), "TMPDIR": str(state / ".tmp"),
            **sandbox_env(session, home=str(state), ca=str(ca), port=port)}
-    return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port), *cmd], env
+    return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port, local_ports), *cmd], env
 
 
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
@@ -70,7 +86,11 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
                                    f"UNIX-CONNECT:{proxy_sock}"], stderr=log)
     try:
         _wait_for(lambda: _listening(port), bridge, f"socat on port {port}")
-        argv, env = seatbelt_argv(session, ca_cert, port, cmd)
+        local = ()
+        if session.harness.name == "opencode" and cmd == list(session.harness.command):
+            local = (_free_port(),)
+            cmd = opencode_cmd(local[0])
+        argv, env = seatbelt_argv(session, ca_cert, port, cmd, local)
         return subprocess.call(argv, env=env, cwd=session.project)
     finally:
         bridge.terminate()

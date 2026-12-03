@@ -63,3 +63,9 @@ def test_bwrap_on_macos_names_seatbelt(env, monkeypatch, capsys):
     monkeypatch.setattr(cli, "HOST", "darwin")
     assert cli.main(["run", "--backend", "bwrap", str(home / "dev/customer")]) != 0
     assert "use --backend seatbelt" in capsys.readouterr().err
+
+
+def test_local_server_port_opens_only_that_port(tmp_path):
+    sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1, (47811,))
+    assert '(allow network-bind network-inbound (local ip "localhost:47811"))' in sb
+    assert '(remote ip "localhost:47811")' in sb and "localhost:*" not in sb
