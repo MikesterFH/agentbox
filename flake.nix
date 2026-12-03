@@ -36,14 +36,25 @@
 
       packages = forAll (pkgs: {
         default = pkgs.callPackage ./nix/package.nix {
-          vmRunner = if pkgs.stdenv.isLinux then vmFor pkgs.stdenv.hostPlatform.system else null;
+          vmRunner = if pkgs.stdenv.hostPlatform.isLinux then vmFor pkgs.stdenv.hostPlatform.system else null;
         };
       });
 
       checks = forAll (pkgs:
         let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in
-        { pytest = agentbox; }
-        // lib.optionalAttrs pkgs.stdenv.isLinux {
+        { pytest = agentbox;
+          # LiteLLM settings reach config.json; without them the key is absent.
+          hm-litellm = let
+            cfgFor = settings: builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile (import ./nix/tests/hm-eval.nix {
+              inherit pkgs settings; module = self.homeManagerModules.default; })));
+            on = cfgFor { enable = true; litellm = { url = "https://litellm.corp.example"; caFile = ./nix/tests/stub-upstream.py; }; };
+            off = cfgFor { enable = true; };
+          in assert on.litellm.url == "https://litellm.corp.example";
+             assert lib.hasPrefix "/nix/store/" on.litellm.caFile;
+             assert !(off ? litellm);
+             pkgs.runCommand "hm-litellm" { } "touch $out";
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           e2e-bwrap = import ./nix/tests/bwrap.nix {
             inherit pkgs agentbox;
             hostConfig = import ./nix/tests/hm-eval.nix {

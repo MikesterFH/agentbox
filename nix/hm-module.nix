@@ -32,6 +32,20 @@ in
       example = { "/home/me/dev/client/acme".mode = "strict"; };
       description = "Per-project overrides, keyed by absolute path.";
     };
+    litellm = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        options = {
+          url = lib.mkOption { type = lib.types.str; description = "LiteLLM base URL, without /v1."; };
+          caFile = lib.mkOption {
+            type = lib.types.nullOr lib.types.path; default = null;
+            description = "Company CA (PEM) added to the public ones for every upstream.";
+          };
+        };
+      });
+      default = null;
+      example = { url = "https://litellm.corp.example"; };
+      description = "A company LiteLLM gateway for pi and opencode; its key: agentbox login litellm.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -42,9 +56,12 @@ in
         message = "programs.agentbox.projects keys must be absolute paths"; }
     ];
     home.packages = [ cfg.package ];
-    xdg.configFile."agentbox/config.json".text = builtins.toJSON {
+    xdg.configFile."agentbox/config.json".text = builtins.toJSON ({
       inherit (cfg) harnesses defaultHarness defaultBackend defaultMode;
       projects = lib.mapAttrs (_: p: lib.filterAttrs (_: v: v != null) p) cfg.projects;
-    };
+    } // lib.optionalAttrs (cfg.litellm != null) {
+      litellm = { inherit (cfg.litellm) url; }
+        // lib.optionalAttrs (cfg.litellm.caFile != null) { caFile = "${cfg.litellm.caFile}"; };
+    });
   };
 }

@@ -16,11 +16,13 @@ READ_METHODS = frozenset({"GET", "HEAD"})
 PLACEHOLDERS = {
     "anthropic": "sk-ant-oat01-agentbox-placeholder",
     "github-copilot": "github_pat_agentboxplaceholder",
+    "litellm": "sk-agentbox-litellm-placeholder",
 }
 # provider -> [(host regex, allowed methods or None for any)]
 PROVIDER_HOSTS = {
     "anthropic": [(r"api\.anthropic\.com", None)],
     "github-copilot": [(r"api\.github\.com", READ_METHODS), (r"(.+\.)?githubcopilot\.com", None)],
+    "litellm": [],  # its host comes from the host config: Policy.litellm_host
 }
 CRED_HEADERS = ("authorization", "x-api-key")
 MINT_PREFIX = "agentbox-copilot-"
@@ -30,6 +32,8 @@ MINT_PREFIX = "agentbox-copilot-"
 class Policy:
     providers: tuple[str, ...]
     mode: str
+    # The host's LiteLLM gateway (from host config only); any method, like a provider.
+    litellm_host: str | None = None
 
 
 @dataclass
@@ -59,6 +63,9 @@ def _route(policy: Policy, host: str):
         for pattern, methods in PROVIDER_HOSTS[provider]:
             if re.fullmatch(pattern, host):
                 return provider, methods
+    # shortcut: matches the host name only, not the port; fine while one LiteLLM runs per host name.
+    if "litellm" in policy.providers and policy.litellm_host and host.lower() == policy.litellm_host.lower():
+        return "litellm", None
     if policy.mode == "registries" and host in REGISTRY_HOSTS:
         return None, READ_METHODS
     return None

@@ -15,11 +15,6 @@ def test_env_holds_only_placeholders():
                 assert v in PLACEHOLDERS.values(), (h.name, k)
 
 
-def test_third_party_harnesses_use_copilot_only():
-    assert HARNESSES["pi"].providers == ("github-copilot",)
-    assert HARNESSES["opencode"].providers == ("github-copilot",)
-
-
 def test_claude_code_env():
     env = HARNESSES["claude-code"].env
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == PLACEHOLDERS["anthropic"]

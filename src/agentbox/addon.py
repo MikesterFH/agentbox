@@ -78,5 +78,6 @@ def from_env() -> Agentbox:
     from .secrets import load_all
 
     p = json.loads(os.environ["AGENTBOX_POLICY"])
-    return Agentbox(Policy(tuple(p["providers"]), p["mode"]), load_all(), Path(os.environ["AGENTBOX_LOG"]))
+    return Agentbox(Policy(tuple(p["providers"]), p["mode"], p.get("litellm_host")), load_all(),
+                    Path(os.environ["AGENTBOX_LOG"]))
 

@@ -18,6 +18,7 @@ class HostConfig:
     default_backend: str = "microvm"
     default_mode: str = "registries"
     projects: dict[str, dict] = field(default_factory=dict)
+    litellm: dict | None = None  # {"url", "caFile"?}
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,8 @@ class Session:
     backend: str
     mode: str
     state_dir: Path
+    # Host LiteLLM config; after cli.activate also its "models", or None when not usable.
+    litellm: dict | None = None
 
 
 def default_config_path() -> Path:
@@ -44,6 +47,7 @@ def load_config(path: Path) -> HostConfig:
         default_backend=d.get("defaultBackend", base.default_backend),
         default_mode=d.get("defaultMode", base.default_mode),
         projects={str(Path(k).resolve()): v for k, v in d.get("projects", {}).items()},
+        litellm=d.get("litellm"),
     )
 
 
@@ -68,4 +72,4 @@ def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | 
     m = _pick("mode", mode or over.get("mode") or cfg.default_mode, MODES)
     key = hashlib.sha256(str(project).encode()).hexdigest()[:16]
     state = Path.home() / ".local/state/agentbox" / key / h
-    return Session(project, HARNESSES[h], b, m, state)
+    return Session(project, HARNESSES[h], b, m, state, cfg.litellm if "litellm" in HARNESSES[h].providers else None)

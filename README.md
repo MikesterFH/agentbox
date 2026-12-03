@@ -4,6 +4,7 @@ Runs an AI coding agent (Claude Code, pi, GitHub Copilot CLI, opencode) on a
 project inside a sandbox whose only way out is a proxy on the host. The proxy
 holds the real logins and lets requests through only to the model provider
 (and, in `registries` mode, GET-only package registries).
+A company LiteLLM gateway can be a provider too.
 
 Design: `docs/specs/2026-12-03-agentbox-design.md`.
 
@@ -37,6 +38,8 @@ programs.agentbox = {
   defaultHarness = "claude-code";
   defaultBackend = "bwrap";            # "microvm" (default) needs /dev/kvm
   projects."/home/me/dev/client/acme".mode = "strict";
+  # optional, for pi and opencode; keep the URL in private config, not a repo
+  litellm = { url = "https://litellm.corp.example"; caFile = ./corp-ca.pem; };
 };
 ```
 
@@ -48,6 +51,7 @@ from there or from flags, never from the project.
 ```sh
 claude setup-token | agentbox login anthropic          # once per host
 agentbox login github-copilot < pat.txt                # fine-grained PAT, only "Copilot Requests"
+agentbox login litellm                                 # LiteLLM virtual key, if litellm is configured
 agentbox run                                           # default harness on the current directory
 agentbox run --harness copilot ~/dev/client/acme
 agentbox shell -- npm test                             # same isolation, any command
@@ -75,11 +79,14 @@ line per request, no query strings).
 |---|---|---|
 | `claude-code` | Anthropic | `claude setup-token` output |
 | `copilot` | GitHub Copilot | fine-grained PAT ("Copilot Requests") |
-| `pi` | GitHub Copilot | same |
-| `opencode` | GitHub Copilot | same |
+| `pi` | GitHub Copilot and/or LiteLLM | same / LiteLLM virtual key |
+| `opencode` | GitHub Copilot and/or LiteLLM | same |
 
 Anthropic's terms limit subscription logins to its own clients, so pi and
-opencode use the Copilot provider.
+opencode use Copilot or LiteLLM. With LiteLLM configured, agentbox fetches
+its model list at session start and offers those models next to Copilot's
+in the harness's model picker; unreachable (no VPN), the session starts
+without it.
 
 ## Backends
 

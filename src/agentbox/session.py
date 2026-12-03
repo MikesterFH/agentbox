@@ -9,7 +9,10 @@ import sys
 import time
 from pathlib import Path
 
+from urllib.parse import urlsplit
+
 from .config import Session
+from .harness import home_files_for
 from .secrets import config_dir, ensure_ca
 
 
@@ -81,7 +84,8 @@ def _listening(port: int) -> bool:
 def proxy_env(session: Session, providers: tuple[str, ...], mode: str) -> dict[str, str]:
     return {**os.environ,
             "PYTHONPATH": os.pathsep.join(sys.path),
-            "AGENTBOX_POLICY": json.dumps({"providers": providers, "mode": mode}),
+            "AGENTBOX_POLICY": json.dumps({"providers": providers, "mode": mode, "litellm_host":
+                                           urlsplit(session.litellm["url"]).hostname if session.litellm else None}),
             "AGENTBOX_LOG": str(session.state_dir.parent / "proxy.log")}
 
 
@@ -97,7 +101,7 @@ def run_session(session: Session, cmd: list[str], launch,
 
 def _run_locked(session, cmd, launch, providers, mode) -> int:
     session.state_dir.mkdir(parents=True, exist_ok=True)
-    write_home_files(session.state_dir, session.harness.home_files)
+    write_home_files(session.state_dir, home_files_for(session.harness, session.litellm))
     ca_cert = ensure_ca()
     sock = socket_path(session)
     sock.unlink(missing_ok=True)
@@ -107,8 +111,12 @@ def _run_locked(session, cmd, launch, providers, mode) -> int:
             # lazy: no upstream connection (or DNS lookup) before the addon has decided
             "--set", "connection_strategy=lazy",
             "--set", f"confdir={config_dir() / 'ca'}", "-s", str(Path(__file__).with_name("proxy_script.py"))]
-    if os.environ.get("AGENTBOX_UPSTREAM_CA"):  # tests: trust a stub upstream
-        mitm += ["--set", f"ssl_verify_upstream_trusted_ca={os.environ['AGENTBOX_UPSTREAM_CA']}"]
+    # A company CA (LiteLLM's caFile) and, in tests, a stub upstream's CA: added to the public ones.
+    extra = [p for p in ((session.litellm or {}).get("caFile"), os.environ.get("AGENTBOX_UPSTREAM_CA")) if p]
+    if extra:
+        from .litellm import ca_bundle
+        bundle = ca_bundle(extra, session.state_dir.parent / "upstream-ca.pem")
+        mitm += ["--set", f"ssl_verify_upstream_trusted_ca={bundle}"]
     ready = session.state_dir.parent / f"{session.harness.name}.ready"
     ready.unlink(missing_ok=True)
     procs = [subprocess.Popen(mitm, env={**proxy_env(session, providers, mode), "AGENTBOX_READY": str(ready)})]
