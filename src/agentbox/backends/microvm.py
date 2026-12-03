@@ -68,7 +68,8 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
         end = time.monotonic() + 30
         while not all((run / f"{t}.sock").exists() for t in ("work", "home", "agentbox")):
             if time.monotonic() > end or any(d.poll() is not None for d in daemons):
-                raise MicrovmError("virtiofsd did not start")
+                raise MicrovmError("virtiofsd did not start (its sandbox needs unprivileged user namespaces; "
+                                   "on Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0)")
             time.sleep(0.05)
         vm = subprocess.call(cmds["runner"], cwd=run)
         try:  # guest-written: never follow a symlink, never trust the content
