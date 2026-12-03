@@ -77,3 +77,9 @@ def test_project_file_is_ignored(home):
     (home / ".agentbox.json").write_text('{"mode": "registries"}')
     cfg = load_config(write(home, {"defaultMode": "strict"}))
     assert resolve(cfg, home, None, None, None).mode == "strict"
+
+
+def test_home_seed_reaches_the_session(home):
+    cfg = load_config(write(home, {"homeSeed": "/seed"}))
+    assert resolve(cfg, home, None, None, None).home_seed == Path("/seed")
+    assert resolve(load_config(home / "missing.json"), home, None, None, None).home_seed is None

@@ -49,9 +49,11 @@
               inherit pkgs settings; module = self.homeManagerModules.default; })));
             on = cfgFor { enable = true; litellm = { url = "https://litellm.corp.example"; caFile = ./nix/tests/stub-upstream.py; }; };
             off = cfgFor { enable = true; };
+            seeded = cfgFor { enable = true; homeSeed = "/home/alice/.apm/agentbox-seed"; };
           in assert on.litellm.url == "https://litellm.corp.example";
              assert lib.hasPrefix "/nix/store/" on.litellm.caFile;
              assert !(off ? litellm);
+             assert seeded.homeSeed == "/home/alice/.apm/agentbox-seed" && !(off ? homeSeed);
              pkgs.runCommand "hm-litellm" { } "touch $out";
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

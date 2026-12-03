@@ -29,7 +29,18 @@ def socat_log(session: Session) -> Path:
     return session.state_dir.parent / "socat.log"
 
 
-def write_home_files(state: Path, files: dict[str, str]) -> None:
+def seed_files(seed: Path | None) -> dict[str, bytes]:
+    """Every regular file under the host's seed dir (agent config: skills, instructions), by relative path.
+    Copied, never mounted, so the sandbox cannot change the host's copy. Symlinks are skipped.
+    shortcut: a file removed from the seed stays in homes seeded before; clear the home to drop it.
+    shortcut: modes are not kept (written 0600); keep them if a skill ever needs an executable script."""
+    if seed is None or not seed.is_dir():
+        return {}
+    return {str(p.relative_to(seed)): p.read_bytes()
+            for p in sorted(seed.rglob("*")) if p.is_file() and not p.is_symlink()}
+
+
+def write_home_files(state: Path, files: dict[str, str | bytes]) -> None:
     """Write into the sandbox-writable home without following anything the sandbox planted."""
     for rel, content in files.items():
         d = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -46,7 +57,7 @@ def write_home_files(state: Path, files: dict[str, str]) -> None:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=d)
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=d)
-            with os.fdopen(fd, "w") as f:
+            with os.fdopen(fd, "wb" if isinstance(content, bytes) else "w") as f:
                 f.write(content)
         finally:
             os.close(d)
@@ -105,7 +116,9 @@ def run_session(session: Session, cmd: list[str], launch,
 
 def _run_locked(session, cmd, launch, providers, mode) -> int:
     session.state_dir.mkdir(parents=True, exist_ok=True)
-    write_home_files(session.state_dir, home_files_for(session.harness, session.litellm))
+    # The harness's own files (placeholder credentials) win over the seed.
+    write_home_files(session.state_dir, {**seed_files(session.home_seed),
+                                         **home_files_for(session.harness, session.litellm)})
     ca_cert = ensure_ca()
     sock = socket_path(session)
     sock.unlink(missing_ok=True)

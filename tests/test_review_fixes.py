@@ -165,3 +165,22 @@ def test_empty_secret_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path))
     with pytest.raises(ValueError, match="empty"):
         secrets.store("anthropic", " \n")
+
+
+# 5 the home seed is copied in, without symlinks, and never overrides the harness's own files
+def test_home_seed_copies_files_not_symlinks(tmp_path):
+    from agentbox.harness import HARNESSES, home_files_for
+    from agentbox.session import seed_files, write_home_files
+    seed = tmp_path / "seed"
+    (seed / ".claude/skills/doc").mkdir(parents=True)
+    (seed / ".claude/skills/doc/SKILL.md").write_text("# doc")
+    (seed / ".local/share/opencode").mkdir(parents=True)
+    (seed / ".local/share/opencode/auth.json").write_text("real-token")
+    secret = tmp_path / "secret"; secret.write_text("s")
+    (seed / "leak").symlink_to(secret)
+    files = seed_files(seed)
+    assert "leak" not in files and seed_files(None) == {} and seed_files(tmp_path / "missing") == {}
+    state = tmp_path / "state"; state.mkdir()
+    write_home_files(state, {**files, **home_files_for(HARNESSES["opencode"], None)})
+    assert (state / ".claude/skills/doc/SKILL.md").read_text() == "# doc"
+    assert "real-token" not in (state / ".local/share/opencode/auth.json").read_text()
