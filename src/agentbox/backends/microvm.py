@@ -31,11 +31,11 @@ def microvm_cmd(session: Session, run: Path) -> dict[str, list]:
         # shortcut: no dependency cache share in the guest yet; add a read-only cache share + overlay.
         raise MicrovmError("strict mode is not supported by the microvm backend yet; use --backend bwrap")
     virtiofsd = os.environ.get("AGENTBOX_VIRTIOFSD", "virtiofsd")
-    shares = {"work": session.project, "home": session.state_dir, "agentbox": run / "agentbox"}
+    # Two shares only: cloud-hypervisor never connected a third virtiofsd in CI. The session
+    # files (CA cert, env, start script) live in the home share under .agentbox/.
+    shares = {"work": session.project, "home": session.state_dir}
     return {
         "virtiofsd": [[virtiofsd, f"--socket-path={tag}.sock", f"--shared-dir={src}", "--sandbox=namespace",
-                       # No --readonly: cloud-hypervisor never connected to the read-only instance (CI).
-                       # The guest mounts that share read-only; it holds the CA cert and placeholders only.
                        "--cache=auto", f"--log-level={os.environ.get('AGENTBOX_VIRTIOFSD_LOG', 'info')}"]
                       for tag, src in shares.items()],
         "runner": [f"{runner}/bin/microvm-run"],
@@ -44,15 +44,20 @@ def microvm_cmd(session: Session, run: Path) -> dict[str, list]:
 
 def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> None:
     """Fill the runtime dir: CA, environment and start script for the guest, the vsock bridge."""
-    (run / "agentbox").mkdir(parents=True, exist_ok=True)
+    from ..session import write_home_files
+
+    run.mkdir(parents=True, exist_ok=True)
     run.chmod(0o700)
     for stale in run.glob("*.sock"):  # from a crashed session; would satisfy the readiness wait
         stale.unlink()
-    (run / "agentbox/ca.pem").write_bytes(Path(ca_cert).read_bytes())
     env = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in sandbox_env(session).items())
-    (run / "agentbox/env").write_text(env)
-    (run / "agentbox/start").write_text(
-        ". /run/agentbox/env\ncd /work\n" + shlex.join(cmd) + "\necho $? > /home/agent/.agentbox-exit\n")
+    session.state_dir.mkdir(parents=True, exist_ok=True)
+    # The home share is guest-writable: write without following anything the guest planted.
+    write_home_files(session.state_dir, {
+        ".agentbox/ca.pem": Path(ca_cert).read_text(),
+        ".agentbox/env": env,
+        ".agentbox/start": ". /run/agentbox/env\ncd /work\n" + shlex.join(cmd) + "\necho $? > /home/agent/.agentbox-exit\n",
+    })
     # cloud-hypervisor maps the guest's connect to host port 8080 onto <vsock socket>_8080.
     link = run / "notify.vsock_8080"
     link.unlink(missing_ok=True)
@@ -67,12 +72,12 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
     exit_file.unlink(missing_ok=True)
     # One log per share (<tag>-virtiofsd.log in the runtime dir), for diagnosing a VM that does not boot.
     daemons = []
-    for c, tag in zip(cmds["virtiofsd"], ("work", "home", "agentbox")):
+    for c, tag in zip(cmds["virtiofsd"], ("work", "home")):
         with open(run / f"{tag}-virtiofsd.log", "w") as log:
             daemons.append(subprocess.Popen(c, cwd=run, stdout=log, stderr=subprocess.STDOUT))
     try:
         end = time.monotonic() + 30
-        while not all((run / f"{t}.sock").exists() for t in ("work", "home", "agentbox")):
+        while not all((run / f"{t}.sock").exists() for t in ("work", "home")):
             if time.monotonic() > end or any(d.poll() is not None for d in daemons):
                 raise MicrovmError("virtiofsd did not start (its sandbox needs unprivileged user namespaces; "
                                    "on Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0)")

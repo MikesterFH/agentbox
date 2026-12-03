@@ -27,23 +27,24 @@ def shared_dirs(cmds):
 def test_shares_only_project_state_and_runtime(setup):
     home, s, ca, run = setup
     cmds = microvm_cmd(s, run)
-    assert shared_dirs(cmds) == {str(s.project), str(s.state_dir), str(run / "agentbox")}
+    assert shared_dirs(cmds) == {str(s.project), str(s.state_dir)}
     assert cmds["runner"] == ["/nix/store/x-microvm-agentbox/bin/microvm-run"]
 
 
 def test_runtime_dir_holds_placeholders_only(setup):
     home, s, ca, run = setup
     prepare(s, run, home / "proxy.sock", ca, ["claude"])
-    text = "".join(p.read_text() for p in (run / "agentbox").iterdir() if p.is_file())
+    files = s.state_dir / ".agentbox"
+    text = "".join(p.read_text() for p in files.iterdir() if p.is_file())
     assert "REALSECRET" not in text and "sk-ant-oat01-agentbox-placeholder" in text
-    assert (run / "agentbox/ca.pem").read_text() == "CERT"
+    assert (files / "ca.pem").read_text() == "CERT"
     assert (run / "notify.vsock_8080").resolve() == (home / "proxy.sock").resolve()
 
 
 def test_cmd_is_quoted(setup):
     home, s, ca, run = setup
     prepare(s, run, home / "proxy.sock", ca, ["bash", "-c", "echo 'a b'; exit 3"])
-    start = (run / "agentbox/start").read_text()
+    start = (s.state_dir / ".agentbox/start").read_text()
     assert "'echo '\"'\"'a b'\"'\"'; exit 3'" in start
 
 

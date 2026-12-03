@@ -21,9 +21,10 @@ in
     shares = [
       (share "work" "/work" { })
       (share "home" "/home/agent" { })
-      (share "agentbox" "/run/agentbox" { readOnly = true; })
     ];
   };
+  # Session files (CA cert, env, start script) come in the home share.
+  systemd.tmpfiles.rules = [ "L+ /run/agentbox - - - - /home/agent/.agentbox" ];
   networking.useDHCP = false;
   networking.firewall.enable = false;
 
@@ -36,7 +37,7 @@ in
   systemd.services."serial-getty@${serial}".enable = false;
   systemd.services.agentbox-session = {
     wantedBy = [ "multi-user.target" ];
-    after = [ "agentbox-proxy.service" "local-fs.target" ];
+    after = [ "agentbox-proxy.service" "local-fs.target" "systemd-tmpfiles-setup.service" ];
     path = tools;
     serviceConfig = {
       Type = "oneshot";
