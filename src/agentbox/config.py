@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .harness import HARNESSES, Harness
 
-BACKENDS = ("microvm", "bwrap")
+BACKENDS = ("microvm", "bwrap", "seatbelt")
 MODES = ("registries", "strict")
 
 

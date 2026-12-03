@@ -19,7 +19,12 @@ in
       description = "Harnesses this host may start.";
     };
     defaultHarness = lib.mkOption { type = harness; default = "claude-code"; };
-    defaultBackend = lib.mkOption { type = lib.types.enum [ "microvm" "bwrap" ]; default = "microvm"; };
+    defaultBackend = lib.mkOption {
+      type = lib.types.enum [ "microvm" "bwrap" "seatbelt" ];
+      # shortcut: no microVM image for macOS yet, so a Mac starts with seatbelt.
+      default = if pkgs.stdenv.hostPlatform.isDarwin then "seatbelt" else "microvm";
+      defaultText = lib.literalExpression ''if isDarwin then "seatbelt" else "microvm"'';
+    };
     defaultMode = lib.mkOption { type = mode; default = "registries"; };
     projects = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule {

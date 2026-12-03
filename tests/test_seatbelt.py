@@ -1,0 +1,58 @@
+import pytest
+
+from agentbox import cli, secrets
+from agentbox.backends.seatbelt import profile, seatbelt_argv
+from agentbox.config import load_config, resolve
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(home / ".config/agentbox"))
+    project = home / "dev/customer"; project.mkdir(parents=True)
+    secrets.store("anthropic", "sk-ant-oat01-REALSECRET")
+    s = resolve(load_config(home / "none.json"), project, None, "seatbelt", None)
+    argv, e = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
+    return home.resolve(), s, argv, e
+
+
+def test_deny_by_default_and_only_the_proxy_port(env):
+    _, _, argv, _ = env
+    sb = argv[2]
+    assert argv[:2] == ["/usr/bin/sandbox-exec", "-p"] and argv[3:] == ["claude"]
+    assert "(deny default)" in sb
+    assert sb.count("network") == 1 and '(remote ip "localhost:41234")' in sb
+
+
+def test_home_unreadable_except_project_state_and_ca(env):
+    home, s, argv, _ = env
+    sb = argv[2]
+    assert f'(deny file-read* (subpath "{home}")' in sb
+    assert f'(allow file-read* file-write* (subpath "{s.project}") (subpath "{s.state_dir}"))' in sb
+    assert f'(allow file-read* (literal "{home}/.config/agentbox/ca/cert.pem"))' in sb
+    assert ".ssh" not in sb
+    # ancestors may be stat'ed, never listed or read
+    assert f'(literal "{home}/dev")' in sb.split("(allow file-read-metadata")[1].split("\n")[0]
+
+
+def test_environment_cleared_placeholders_only(env):
+    _, s, argv, e = env
+    assert e["HOME"] == str(s.state_dir)
+    assert e["HTTPS_PROXY"] == "http://127.0.0.1:41234"
+    assert e["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-agentbox-placeholder"
+    assert not any("REALSECRET" in v for v in [*argv, *e.values()])
+    assert all(d.startswith("/nix/store/") for d in e["PATH"].split(":") if d)
+
+
+def test_quotes_are_escaped(tmp_path):
+    sb = profile(tmp_path, tmp_path / 'a"b', tmp_path / "s", tmp_path / "ca", 1)
+    assert r'a\"b' in sb
+
+
+def test_seatbelt_refused_off_macos(env, monkeypatch, capsys):
+    home, _, _, _ = env
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    assert cli.main(["run", "--backend", "seatbelt", str(home / "dev/customer")]) != 0
+    assert "does not run on linux" in capsys.readouterr().err

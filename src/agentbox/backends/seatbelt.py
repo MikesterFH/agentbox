@@ -1,0 +1,75 @@
+"""macOS Seatbelt backend (sandbox-exec): deny by default, network only to the proxy.
+
+There is no mount namespace: the agent sees host paths. Its home is the session's
+state dir, the rest of the real home is unreadable, and the only writable places
+are the project and that state dir. Weaker than microvm: the agent shares the host
+kernel and the host's loopback, where a per-session socat port leads to the proxy.
+"""
+import subprocess
+from pathlib import Path
+
+from ..config import Session
+from . import sandbox_env
+from .bwrap import sandbox_path
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+
+class SeatbeltError(Exception):
+    pass
+
+
+def _q(p) -> str:
+    """An SBPL string literal."""
+    return '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def profile(home: Path, project: Path, state: Path, ca: Path, port: int) -> str:
+    """All paths real (resolved): Seatbelt matches /private/var, never the /var symlink."""
+    # stat on each ancestor of project and state: realpath() in node and python walks them.
+    ancestors = sorted({str(a) for p in (project, state) for a in p.parents if a.is_relative_to(home)})
+    return "\n".join([
+        "(version 1)",
+        "(deny default)",
+        "(allow process-exec process-fork)",
+        "(allow signal (target same-sandbox))",
+        "(allow process-info* (target same-sandbox))",
+        "(allow user-preference-read sysctl-read ipc-posix-sem ipc-posix-shm pseudo-tty)",
+        # getpwuid; every other mach service (Keychain, LaunchServices' `open`, pasteboard) stays denied
+        '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
+        "(allow file-read*)",
+        f"(deny file-read* (subpath {_q(home)}) (subpath \"/private/var/folders\") (subpath \"/Volumes\"))",
+        f"(allow file-read-metadata {' '.join(f'(literal {_q(a)})' for a in ancestors)})" if ancestors else "",
+        f"(allow file-read* file-write* (subpath {_q(project)}) (subpath {_q(state)}))",
+        f"(allow file-read* (literal {_q(ca)}))",
+        '(allow file-read* file-write* file-ioctl (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")'
+        ' (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (subpath "/dev/fd"))',
+        f'(allow network-outbound (remote ip "localhost:{port}"))',
+    ]) + "\n"
+
+
+def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str]) -> tuple[list[str], dict[str, str]]:
+    """argv and the complete (cleared) environment for one sandboxed command."""
+    home, project, state = Path.home().resolve(), session.project.resolve(), session.state_dir.resolve()
+    ca = Path(ca_cert).resolve()
+    env = {"PATH": sandbox_path(), "TMPDIR": str(state / ".tmp"),
+           **sandbox_env(session, home=str(state), ca=str(ca), port=port)}
+    return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port), *cmd], env
+
+
+def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
+    from ..session import _free_port, _listening, _wait_for
+
+    if session.mode == "strict":
+        # shortcut: no offline cache overlay without a mount namespace; add a read-only cache path + npm/uv offline.
+        raise SeatbeltError("strict mode is not supported by the seatbelt backend yet")
+    port = _free_port()
+    (session.state_dir / ".tmp").mkdir(parents=True, exist_ok=True)
+    bridge = subprocess.Popen(["socat", f"TCP-LISTEN:{port},bind=127.0.0.1,fork,reuseaddr", f"UNIX-CONNECT:{proxy_sock}"])
+    try:
+        _wait_for(lambda: _listening(port), bridge, f"socat on port {port}")
+        argv, env = seatbelt_argv(session, ca_cert, port, cmd)
+        return subprocess.call(argv, env=env, cwd=session.project)
+    finally:
+        bridge.terminate()
+        bridge.wait()

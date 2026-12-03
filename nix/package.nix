@@ -1,4 +1,4 @@
-{ lib, python3Packages, pkgs, bubblewrap, socat, virtiofsd, vmRunner ? null }:
+{ lib, stdenv, python3Packages, pkgs, bubblewrap, socat, virtiofsd, vmRunner ? null }:
 
 python3Packages.buildPythonApplication {
   pname = "agentbox";
@@ -13,7 +13,7 @@ python3Packages.buildPythonApplication {
   nativeCheckInputs = [ python3Packages.pytestCheckHook ];
 
   makeWrapperArgs = [
-    "--prefix" "PATH" ":" "${lib.makeBinPath [ bubblewrap socat ]}"
+    "--prefix" "PATH" ":" "${lib.makeBinPath ([ socat ] ++ lib.optional stdenv.hostPlatform.isLinux bubblewrap)}"
     # PATH inside the sandbox: the harnesses plus a minimal shell userland.
     "--set-default" "AGENTBOX_SANDBOX_PATH" (lib.makeBinPath (import ./sandbox-tools.nix pkgs))
   ] ++ lib.optionals (vmRunner != null) [

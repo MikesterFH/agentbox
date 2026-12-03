@@ -25,6 +25,11 @@ def kvm_available() -> bool:
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
+# The fallback each host is told about when its chosen backend cannot run.
+WEAKER = "seatbelt" if sys.platform == "darwin" else "bwrap"
+PLATFORM = {"bwrap": "linux", "seatbelt": "darwin"}
+
+
 def _session_flags(p):
     p.add_argument("--harness")
     p.add_argument("--backend", choices=BACKENDS)
@@ -66,6 +71,7 @@ def _doctor() -> int:
     print(f"config: {default_config_path()}")
     print(f"backend microvm: {'available' if kvm_available() else 'no /dev/kvm'}")
     print(f"backend bwrap: {'available' if shutil.which('bwrap') else 'bwrap not found'}")
+    print(f"backend seatbelt: {'available' if os.path.exists('/usr/bin/sandbox-exec') else 'macOS only'}")
     for p in secrets.PROVIDERS:
         print(f"login {p}: {'stored' if p in have else 'missing'}")
     cfg = load_config(default_config_path())
@@ -101,9 +107,13 @@ def _start(args, cmd) -> int:
         s = resolve(load_config(default_config_path()), Path(args.dir), args.harness, args.backend, args.mode)
     except ValueError as e:
         return _err(str(e))
+    if s.backend in PLATFORM and not sys.platform.startswith(PLATFORM[s.backend]):
+        return _err(f"backend {s.backend} does not run on {sys.platform}; use --backend {WEAKER}")
     if s.backend == "microvm" and not kvm_available():
-        return _err("backend microvm needs /dev/kvm, which this host lacks; use --backend bwrap "
+        return _err(f"backend microvm needs /dev/kvm, which this host lacks; use --backend {WEAKER} "
                     "(weaker isolation: a shared kernel)")
+    if s.backend == "seatbelt" and s.mode == "strict":
+        return _err("strict mode is not supported by the seatbelt backend yet")
     s, providers = activate(s)
     if not providers:
         return _err("no usable provider; run one of: "
@@ -118,6 +128,9 @@ def _start(args, cmd) -> int:
         cache = cache_dir(s) if s.mode == "strict" else None
         return run_session(s, cmd, lambda sess, sock, ca, c: subprocess.call(bwrap_argv(sess, sock, ca, [], c, cache=cache)),
                            providers=providers)
+    if s.backend == "seatbelt":
+        from .backends import seatbelt
+        return run_session(s, cmd, seatbelt.launch, providers=providers)
     from .backends import microvm
     try:
         microvm.microvm_cmd(s, Path("/nonexistent"))  # fail before the proxy starts
