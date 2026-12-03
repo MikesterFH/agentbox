@@ -58,14 +58,16 @@ def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str]) ->
 
 
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
-    from ..session import _free_port, _listening, _wait_for
+    from ..session import _free_port, _listening, _wait_for, socat_log
 
     if session.mode == "strict":
         # shortcut: no offline cache overlay without a mount namespace; add a read-only cache path + npm/uv offline.
         raise SeatbeltError("strict mode is not supported by the seatbelt backend yet")
     port = _free_port()
     (session.state_dir / ".tmp").mkdir(parents=True, exist_ok=True)
-    bridge = subprocess.Popen(["socat", f"TCP-LISTEN:{port},bind=127.0.0.1,fork,reuseaddr", f"UNIX-CONNECT:{proxy_sock}"])
+    with open(socat_log(session), "a") as log:
+        bridge = subprocess.Popen(["socat", f"TCP-LISTEN:{port},bind=127.0.0.1,fork,reuseaddr",
+                                   f"UNIX-CONNECT:{proxy_sock}"], stderr=log)
     try:
         _wait_for(lambda: _listening(port), bridge, f"socat on port {port}")
         argv, env = seatbelt_argv(session, ca_cert, port, cmd)
