@@ -2,8 +2,12 @@
   description = "agentbox: isolated AI agent sessions behind a credential-swapping proxy";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs.microvm = {
+    url = "github:microvm-nix/microvm.nix";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, microvm }:
     let
       lib = nixpkgs.lib;
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
@@ -18,10 +22,23 @@
         overlays = [ overlay ];
       };
       forAll = f: lib.genAttrs systems (system: f (pkgsFor system));
+      # Guest image for a Linux host of the same architecture.
+      # shortcut: Linux hosts only; a macOS guest needs vfkit and the linux-builder, add it when the Mac uses agentbox.
+      vmFor = system: (nixpkgs.lib.nixosSystem {
+        modules = [
+          microvm.nixosModules.microvm
+          ./nix/microvm.nix
+          { nixpkgs.hostPlatform = system; nixpkgs.overlays = [ overlay ]; }
+        ];
+      }).config.microvm.declaredRunner;
     in {
       homeManagerModules.default = import ./nix/hm-module.nix self;
 
-      packages = forAll (pkgs: { default = pkgs.callPackage ./nix/package.nix { }; });
+      packages = forAll (pkgs: {
+        default = pkgs.callPackage ./nix/package.nix {
+          vmRunner = if pkgs.stdenv.isLinux then vmFor pkgs.stdenv.hostPlatform.system else null;
+        };
+      });
 
       checks = forAll (pkgs:
         let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in

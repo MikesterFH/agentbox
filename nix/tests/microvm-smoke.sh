@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Runs a real microvm session on a KVM host (CI) against a local stub upstream.
+# Needs sudo for /etc/hosts and port 443. Usage: microvm-smoke.sh AGENTBOX_BIN
+set -euo pipefail
+agentbox=$1
+here=$(cd "$(dirname "$0")" && pwd)
+t=$(mktemp -d)
+hosts="api.anthropic.com api.github.com example.com registry.npmjs.org"
+
+cd "$t"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=stub-ca -keyout ca.key -out ca.pem 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj /CN=stub -keyout key.pem -out req.csr 2>/dev/null
+printf 'subjectAltName=%s\n' "$(for h in $hosts; do printf 'DNS:%s,' "$h"; done | sed 's/,$//')" > ext
+openssl x509 -req -in req.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out cert.pem 2>/dev/null
+echo "127.0.0.1 $hosts" | sudo tee -a /etc/hosts >/dev/null
+sudo python3 "$here/stub-upstream.py" cert.pem key.pem "$t/stub.log" &
+trap 'sudo kill %1 2>/dev/null || true' EXIT
+for _ in $(seq 50); do curl -sk https://127.0.0.1 >/dev/null && break; sleep 0.1; done
+
+export HOME=$t/home AGENTBOX_CONFIG_DIR=$t/home/.config/agentbox AGENTBOX_UPSTREAM_CA=$t/ca.pem
+mkdir -p "$HOME/proj" && cp "$here/../../docs/specs/spike-checks.sh" "$HOME/proj/checks.sh"
+echo sk-ant-oat01-DUMMYREAL | "$agentbox" login anthropic
+out=$(timeout 600 "$agentbox" shell --backend microvm "$HOME/proj" -- bash checks.sh 2>&1 | tee /dev/stderr)
+
+fail=0
+grep -q FAIL <<<"$out" && { echo "FAIL: a check failed"; fail=1; }
+[ "$(grep -c '^ok ' <<<"$out")" -ge 6 ] || { echo "FAIL: checks did not run"; fail=1; }
+grep -q -- '-> 200' <<<"$out" || { echo "FAIL: placeholder request did not reach the upstream"; fail=1; }
+grep -q 'auth=Bearer sk-ant-oat01-DUMMYREAL' stub.log || { echo "FAIL: real secret not swapped in"; fail=1; }
+grep -qE 'placeholder|example.com|/gists' stub.log && { echo "FAIL: blocked or placeholder request reached upstream"; fail=1; }
+exit $fail

@@ -33,6 +33,8 @@ def cache_dir(session: Session) -> Path:
 
 
 def prefetch(session: Session) -> int:
+    import subprocess
+
     from .backends.bwrap import bwrap_argv
     from .session import run_session
 
@@ -44,8 +46,8 @@ def prefetch(session: Session) -> int:
     script = " && ".join(" ".join(c) for c in cmds)
     # Registries only: no model provider, so this sandbox has nobody to talk to but the registries.
     return run_session(session, ["bash", "-c", script],
-                       lambda s, sock, ca, cmd: bwrap_argv(s, sock, ca, [], cmd, work_files=files,
-                                                           cache=cache_dir(s), cache_writable=True),
+                       lambda s, sock, ca, cmd: subprocess.call(bwrap_argv(s, sock, ca, [], cmd, work_files=files,
+                                                                           cache=cache_dir(s), cache_writable=True)),
                        providers=(), mode="registries")
 
 

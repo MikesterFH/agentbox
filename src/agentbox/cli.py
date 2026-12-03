@@ -75,14 +75,20 @@ def _start(args, cmd) -> int:
     if missing:
         return _err(f"no credential for {missing[0]}; run: agentbox login {missing[0]}")
     from .session import run_session
+    cmd = cmd or list(s.harness.command)
     if s.backend == "bwrap":
+        import subprocess
+
         from .backends.bwrap import bwrap_argv
         from .prefetch import cache_dir
         cache = cache_dir(s) if s.mode == "strict" else None
-        return run_session(s, cmd or list(s.harness.command),
-                           lambda sess, sock, ca, c: bwrap_argv(sess, sock, ca, [], c, cache=cache))
+        return run_session(s, cmd, lambda sess, sock, ca, c: subprocess.call(bwrap_argv(sess, sock, ca, [], c, cache=cache)))
     from .backends import microvm
-    return microvm.run(s, cmd)
+    try:
+        microvm.microvm_cmd(s, Path("/nonexistent"))  # fail before the proxy starts
+    except microvm.MicrovmError as e:
+        return _err(str(e))
+    return run_session(s, cmd, microvm.launch)
 
 
 def main(argv=None) -> int:

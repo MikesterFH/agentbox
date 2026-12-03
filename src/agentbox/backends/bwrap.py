@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from ..config import Session
+from . import sandbox_env
 
 INNER = ("socat TCP-LISTEN:8080,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agentbox/proxy.sock & "
          "for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.1; done; "
@@ -44,15 +45,7 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
                      "XDG_CACHE_HOME": "/cache/xdg", "UV_PYTHON_INSTALL_DIR": "/cache/uv-python"}
         if not cache_writable:
             cache_env |= {"npm_config_offline": "true", "UV_OFFLINE": "1"}
-    env = {
-        "PATH": sandbox_path(), "HOME": "/home/agent", "TERM": os.environ.get("TERM", "xterm-256color"),
-        "HTTPS_PROXY": "http://127.0.0.1:8080", "HTTP_PROXY": "http://127.0.0.1:8080",
-        "https_proxy": "http://127.0.0.1:8080", "http_proxy": "http://127.0.0.1:8080",
-        "NODE_USE_ENV_PROXY": "1",
-        "NODE_EXTRA_CA_CERTS": "/run/agentbox/ca.pem", "SSL_CERT_FILE": "/run/agentbox/ca.pem",
-        **session.harness.env,
-        **cache_env,
-    }
+    env = {"PATH": sandbox_path(), **sandbox_env(session), **cache_env}
     for k, v in env.items():
         a += ["--setenv", k, v]
     return a + ["bash", "-c", INNER, "_", *cmd]

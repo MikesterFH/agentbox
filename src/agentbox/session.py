@@ -49,9 +49,9 @@ def proxy_env(session: Session, providers: tuple[str, ...], mode: str) -> dict[s
             "AGENTBOX_LOG": str(session.state_dir.parent / "proxy.log")}
 
 
-def run_session(session: Session, cmd: list[str], backend_argv,
+def run_session(session: Session, cmd: list[str], launch,
                 providers: tuple[str, ...] | None = None, mode: str | None = None) -> int:
-    """backend_argv(session, sock, ca_cert, cmd) -> argv of the sandbox running cmd.
+    """launch(session, sock, ca_cert, cmd) runs the sandbox and returns its exit code.
     providers/mode override the session's proxy policy (prefetch: registries, no provider)."""
     providers = session.harness.providers if providers is None else providers
     mode = mode or session.mode
@@ -74,7 +74,7 @@ def run_session(session: Session, cmd: list[str], backend_argv,
         _wait_for(lambda: _listening(port), procs[0], f"mitmdump on port {port}")
         procs.append(subprocess.Popen(["socat", f"UNIX-LISTEN:{sock},fork,mode=600", f"TCP:127.0.0.1:{port}"]))
         _wait_for(sock.exists, procs[1], f"socket {sock}")
-        return subprocess.call(backend_argv(session, sock, ca_cert, cmd))
+        return launch(session, sock, ca_cert, cmd)
     finally:
         for p in procs:
             p.terminate()

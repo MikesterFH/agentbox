@@ -1,0 +1,77 @@
+"""microVM backend (microvm.nix guest, cloud-hypervisor).
+
+One guest image serves every session: all share sources and sockets are
+relative paths, resolved in a per-session runtime dir the runner starts in.
+"""
+import os
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+from ..config import Session
+from . import sandbox_env
+
+
+class MicrovmError(Exception):
+    pass
+
+
+def runtime_dir(session: Session) -> Path:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/agentbox-{os.getuid()}") / "agentbox"
+    return base / f"{session.state_dir.parent.name}-{session.harness.name}-vm"
+
+
+def microvm_cmd(session: Session, run: Path) -> dict[str, list]:
+    """The virtiofsd daemons and the VM runner for one session (all started with cwd = run)."""
+    runner = os.environ.get("AGENTBOX_VM_RUNNER")
+    if not runner:
+        raise MicrovmError("no microVM image is packaged for this platform yet; use --backend bwrap")
+    if session.mode == "strict":
+        # shortcut: no dependency cache share in the guest yet; add a read-only cache share + overlay.
+        raise MicrovmError("strict mode is not supported by the microvm backend yet; use --backend bwrap")
+    virtiofsd = os.environ.get("AGENTBOX_VIRTIOFSD", "virtiofsd")
+    shares = {"work": session.project, "home": session.state_dir, "agentbox": run / "agentbox"}
+    return {
+        "virtiofsd": [[virtiofsd, f"--socket-path={tag}.sock", f"--shared-dir={src}", "--sandbox=namespace",
+                       "--cache=auto", *(["--readonly"] if tag == "agentbox" else [])]
+                      for tag, src in shares.items()],
+        "runner": [f"{runner}/bin/microvm-run"],
+    }
+
+
+def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> None:
+    """Fill the runtime dir: CA, environment and start script for the guest, the vsock bridge."""
+    (run / "agentbox").mkdir(parents=True, exist_ok=True)
+    run.chmod(0o700)
+    (run / "agentbox/ca.pem").write_bytes(Path(ca_cert).read_bytes())
+    env = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in sandbox_env(session).items())
+    (run / "agentbox/env").write_text(env)
+    (run / "agentbox/start").write_text(
+        ". /run/agentbox/env\ncd /work\n" + shlex.join(cmd) + "\necho $? > /home/agent/.agentbox-exit\n")
+    # cloud-hypervisor maps the guest's connect to host port 8080 onto <vsock socket>_8080.
+    link = run / "notify.vsock_8080"
+    link.unlink(missing_ok=True)
+    link.symlink_to(proxy_sock)
+
+
+def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
+    run = runtime_dir(session)
+    cmds = microvm_cmd(session, run)
+    prepare(session, run, proxy_sock, ca_cert, cmd)
+    exit_file = session.state_dir / ".agentbox-exit"
+    exit_file.unlink(missing_ok=True)
+    daemons = [subprocess.Popen(c, cwd=run) for c in cmds["virtiofsd"]]
+    try:
+        end = time.monotonic() + 30
+        while not all((run / f"{t}.sock").exists() for t in ("work", "home", "agentbox")):
+            if time.monotonic() > end or any(d.poll() is not None for d in daemons):
+                raise MicrovmError("virtiofsd did not start")
+            time.sleep(0.05)
+        vm = subprocess.call(cmds["runner"], cwd=run)
+        return int(exit_file.read_text()) if exit_file.exists() else (vm or 1)
+    finally:
+        for d in daemons:
+            d.terminate()
+        for d in daemons:
+            d.wait()
