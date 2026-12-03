@@ -34,8 +34,9 @@ def microvm_cmd(session: Session, run: Path) -> dict[str, list]:
     shares = {"work": session.project, "home": session.state_dir, "agentbox": run / "agentbox"}
     return {
         "virtiofsd": [[virtiofsd, f"--socket-path={tag}.sock", f"--shared-dir={src}", "--sandbox=namespace",
-                       "--cache=auto", f"--log-level={os.environ.get('AGENTBOX_VIRTIOFSD_LOG', 'info')}",
-                       *(["--readonly"] if tag == "agentbox" else [])]
+                       # No --readonly: cloud-hypervisor never connected to the read-only instance (CI).
+                       # The guest mounts that share read-only; it holds the CA cert and placeholders only.
+                       "--cache=auto", f"--log-level={os.environ.get('AGENTBOX_VIRTIOFSD_LOG', 'info')}"]
                       for tag, src in shares.items()],
         "runner": [f"{runner}/bin/microvm-run"],
     }
