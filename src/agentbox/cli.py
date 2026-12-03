@@ -1,0 +1,123 @@
+"""agentbox command line."""
+import argparse
+import getpass
+import os
+import shutil
+import sys
+from pathlib import Path
+
+from . import secrets
+from .config import BACKENDS, MODES, default_config_path, load_config, resolve
+
+
+def install_signal_handlers() -> None:
+    """SIGTERM/SIGHUP unwind like Ctrl-C, so every finally block stops the proxy, VM and virtiofsd."""
+    import signal
+
+    def _raise(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _raise)
+
+
+def kvm_available() -> bool:
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def _session_flags(p):
+    p.add_argument("--harness")
+    p.add_argument("--backend", choices=BACKENDS)
+    p.add_argument("--mode", choices=MODES)
+    p.add_argument("dir", nargs="?", default=".")
+
+
+def _parser():
+    ap = argparse.ArgumentParser(prog="agentbox", description="Run an AI agent isolated behind a credential proxy.")
+    sub = ap.add_subparsers(dest="command", required=True)
+    _session_flags(sub.add_parser("run", help="start the harness on DIR"))
+    sh = sub.add_parser("shell", help="a shell (or CMD after --) with the same isolation")
+    _session_flags(sh)
+    sh.add_argument("cmd", nargs=argparse.REMAINDER)
+    pf = sub.add_parser("prefetch", help="strict mode: fill DIR's dependency cache")
+    pf.add_argument("dir", nargs="?", default=".")
+    lg = sub.add_parser("login", help="store a real credential on this host (read from stdin)")
+    lg.add_argument("provider")
+    sub.add_parser("doctor", help="backends and credentials available here")
+    return ap
+
+
+def _err(msg: str) -> int:
+    print(f"agentbox: {msg}", file=sys.stderr)
+    return 2
+
+
+def _login(provider: str) -> int:
+    value = getpass.getpass(f"{provider} credential: ") if sys.stdin.isatty() else sys.stdin.read()
+    try:
+        secrets.store(provider, value)
+    except ValueError as e:
+        return _err(str(e))
+    return 0
+
+
+def _doctor() -> int:
+    have = secrets.load_all()
+    print(f"config: {default_config_path()}")
+    print(f"backend microvm: {'available' if kvm_available() else 'no /dev/kvm'}")
+    print(f"backend bwrap: {'available' if shutil.which('bwrap') else 'bwrap not found'}")
+    for p in secrets.PROVIDERS:
+        print(f"login {p}: {'stored' if p in have else 'missing'}")
+    cfg = load_config(default_config_path())
+    for path, over in sorted(cfg.projects.items()):
+        print(f"project {path}: {', '.join(f'{k}={v}' for k, v in over.items())}")
+    return 0
+
+
+def _start(args, cmd) -> int:
+    try:
+        s = resolve(load_config(default_config_path()), Path(args.dir), args.harness, args.backend, args.mode)
+    except ValueError as e:
+        return _err(str(e))
+    if s.backend == "microvm" and not kvm_available():
+        return _err("backend microvm needs /dev/kvm, which this host lacks; use --backend bwrap "
+                    "(weaker isolation: a shared kernel)")
+    missing = [p for p in s.harness.providers if p not in secrets.load_all()]
+    if missing:
+        return _err(f"no credential for {missing[0]}; run: agentbox login {missing[0]}")
+    from .session import run_session
+    cmd = cmd or list(s.harness.command)
+    if s.backend == "bwrap":
+        import subprocess
+
+        from .backends.bwrap import bwrap_argv
+        from .prefetch import cache_dir
+        cache = cache_dir(s) if s.mode == "strict" else None
+        return run_session(s, cmd, lambda sess, sock, ca, c: subprocess.call(bwrap_argv(sess, sock, ca, [], c, cache=cache)))
+    from .backends import microvm
+    try:
+        microvm.microvm_cmd(s, Path("/nonexistent"))  # fail before the proxy starts
+    except microvm.MicrovmError as e:
+        return _err(str(e))
+    return run_session(s, cmd, microvm.launch)
+
+
+def main(argv=None) -> int:
+    install_signal_handlers()
+    args = _parser().parse_args(argv)
+    if args.command == "login":
+        return _login(args.provider)
+    if args.command == "doctor":
+        return _doctor()
+    if args.command == "prefetch":
+        from .prefetch import main as prefetch_main
+        return prefetch_main(args)
+    cmd = []
+    if args.command == "shell":
+        cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
+        cmd = cmd or ["bash"]
+    return _start(args, cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

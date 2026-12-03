@@ -1,0 +1,79 @@
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from agentbox.config import HostConfig, load_config, resolve
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A work dir outside $HOME (a project containing $HOME's agentbox dirs is refused)."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    w = tmp_path / "w"
+    w.mkdir()
+    return w
+
+
+def write(tmp_path, data):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(data))
+    return p
+
+
+def test_defaults_without_config(home):
+    cfg = load_config(home / "missing.json")
+    s = resolve(cfg, home, None, None, None)
+    assert (s.harness.name, s.backend, s.mode) == ("claude-code", "microvm", "registries")
+
+
+def test_project_override_found_through_symlink(home):
+    real = home / "customer"; real.mkdir()
+    link = home / "link"; link.symlink_to(real)
+    cfg = load_config(write(home, {"projects": {str(real): {"mode": "strict"}}}))
+    s = resolve(cfg, link, None, None, None)
+    assert s.mode == "strict" and s.project == real.resolve()
+
+
+def test_dotdot_path_resolves(home):
+    real = home / "customer"; real.mkdir(); (home / "x").mkdir()
+    cfg = load_config(write(home, {"projects": {str(real): {"mode": "strict"}}}))
+    assert resolve(cfg, home / "x" / ".." / "customer", None, None, None).mode == "strict"
+
+
+def test_flag_beats_project_override(home):
+    cfg = load_config(write(home, {"projects": {str(home): {"mode": "strict"}}}))
+    assert resolve(cfg, home, None, None, "registries").mode == "registries"
+
+
+@pytest.mark.parametrize("args,allowed", [
+    (("nope", None, None), "claude-code"),
+    ((None, "docker", None), "microvm"),
+    ((None, None, "open"), "registries"),
+])
+def test_unknown_values_name_the_allowed_set(home, args, allowed):
+    with pytest.raises(ValueError, match=allowed):
+        resolve(load_config(home / "missing.json"), home, *args)
+
+
+def test_harness_not_enabled_on_host(home):
+    cfg = load_config(write(home, {"harnesses": ["copilot"], "defaultHarness": "copilot"}))
+    with pytest.raises(ValueError, match="copilot"):
+        resolve(cfg, home, "claude-code", None, None)
+
+
+def test_state_dir_per_project_and_harness(home):
+    a = home / "a"; a.mkdir(); b = home / "b"; b.mkdir()
+    cfg = load_config(home / "missing.json")
+    sa, sb = resolve(cfg, a, None, None, None), resolve(cfg, b, None, None, None)
+    base = Path(os.environ["HOME"]) / ".local/state/agentbox"
+    assert sa.state_dir.parent.parent == base and sa.state_dir.name == "claude-code"
+    assert len(sa.state_dir.parent.name) == 16 and sa.state_dir != sb.state_dir
+
+
+def test_project_file_is_ignored(home):
+    (home / ".agentbox.toml").write_text('mode = "registries"\n')
+    (home / ".agentbox.json").write_text('{"mode": "registries"}')
+    cfg = load_config(write(home, {"defaultMode": "strict"}))
+    assert resolve(cfg, home, None, None, None).mode == "strict"

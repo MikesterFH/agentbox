@@ -1,0 +1,52 @@
+import io
+
+import pytest
+
+from agentbox import cli
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
+    return tmp_path
+
+
+def test_help_lists_commands(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    out = capsys.readouterr().out
+    for c in ("run", "shell", "prefetch", "login", "doctor"):
+        assert c in out
+
+
+def test_microvm_without_kvm_names_bwrap(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "kvm_available", lambda: False)
+    (home / "p").mkdir()
+    assert cli.main(["run", "--backend", "microvm", str(home / "p")]) != 0
+    assert "--backend bwrap" in capsys.readouterr().err
+
+
+def test_login_unknown_provider(capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
+    assert cli.main(["login", "openai"]) != 0
+    assert "anthropic, github-copilot" in capsys.readouterr().err
+
+
+def test_login_stores_from_stdin(home, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("sk-ant-oat01-REAL\n"))
+    assert cli.main(["login", "anthropic"]) == 0
+    assert (home / "cfg/secrets/anthropic").read_text() == "sk-ant-oat01-REAL"
+
+
+def test_run_without_login_says_which(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "kvm_available", lambda: True)
+    (home / "p").mkdir()
+    assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) != 0
+    assert "agentbox login anthropic" in capsys.readouterr().err
+
+
+def test_doctor(home, capsys):
+    assert cli.main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "bwrap" in out and "anthropic" in out
