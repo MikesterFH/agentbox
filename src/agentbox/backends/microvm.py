@@ -34,7 +34,8 @@ def microvm_cmd(session: Session, run: Path) -> dict[str, list]:
     shares = {"work": session.project, "home": session.state_dir, "agentbox": run / "agentbox"}
     return {
         "virtiofsd": [[virtiofsd, f"--socket-path={tag}.sock", f"--shared-dir={src}", "--sandbox=namespace",
-                       "--cache=auto", *(["--readonly"] if tag == "agentbox" else [])]
+                       "--cache=auto", f"--log-level={os.environ.get('AGENTBOX_VIRTIOFSD_LOG', 'info')}",
+                       *(["--readonly"] if tag == "agentbox" else [])]
                       for tag, src in shares.items()],
         "runner": [f"{runner}/bin/microvm-run"],
     }
@@ -63,7 +64,11 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
     prepare(session, run, proxy_sock, ca_cert, cmd)
     exit_file = session.state_dir / ".agentbox-exit"
     exit_file.unlink(missing_ok=True)
-    daemons = [subprocess.Popen(c, cwd=run) for c in cmds["virtiofsd"]]
+    # One log per share (<tag>-virtiofsd.log in the runtime dir), for diagnosing a VM that does not boot.
+    daemons = []
+    for c, tag in zip(cmds["virtiofsd"], ("work", "home", "agentbox")):
+        with open(run / f"{tag}-virtiofsd.log", "w") as log:
+            daemons.append(subprocess.Popen(c, cwd=run, stdout=log, stderr=subprocess.STDOUT))
     try:
         end = time.monotonic() + 30
         while not all((run / f"{t}.sock").exists() for t in ("work", "home", "agentbox")):

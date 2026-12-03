@@ -17,6 +17,8 @@ sudo python3 "$here/stub-upstream.py" cert.pem key.pem "$t/stub.log" &
 trap 'sudo kill %1 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -sk https://127.0.0.1 >/dev/null && break; sleep 0.1; done
 
+export AGENTBOX_VIRTIOFSD_LOG=debug XDG_RUNTIME_DIR=$t/run
+mkdir -p "$XDG_RUNTIME_DIR"
 export HOME=$t/home AGENTBOX_CONFIG_DIR=$t/home/.config/agentbox AGENTBOX_UPSTREAM_CA=$t/ca.pem
 mkdir -p "$HOME/proj" && cp "$here/../../docs/specs/spike-checks.sh" "$HOME/proj/checks.sh"
 echo sk-ant-oat01-DUMMYREAL | "$agentbox" login anthropic
@@ -34,5 +36,7 @@ grep -qE 'placeholder|example.com|/gists' stub.log && { echo "FAIL: blocked or p
 if [ $fail != 0 ]; then
   echo "---- VM console (last 150 lines) ----"; tail -150 <<<"$out"
   echo "---- stub log ----"; cat stub.log 2>/dev/null || true
+  for f in "$t"/run/agentbox/*-vm/*-virtiofsd.log; do echo "---- $f (last 40) ----"; tail -40 "$f"; done
+  echo "---- runtime dir ----"; ls -la "$t"/run/agentbox/*-vm/
 fi
 exit $fail
