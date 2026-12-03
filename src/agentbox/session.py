@@ -1,4 +1,6 @@
 """One session: start the host proxy, run the sandbox, tear both down."""
+import contextlib
+import fcntl
 import json
 import os
 import socket
@@ -18,6 +20,40 @@ def socket_path(session: Session) -> Path:
     base.mkdir(parents=True, exist_ok=True)
     base.chmod(0o700)
     return base / f"{session.state_dir.parent.name}-{session.harness.name}.sock"
+
+
+def write_home_files(state: Path, files: dict[str, str]) -> None:
+    """Write into the sandbox-writable home without following anything the sandbox planted."""
+    for rel, content in files.items():
+        d = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            *parents, name = Path(rel).parts
+            for part in parents:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=d)
+                except FileExistsError:
+                    pass
+                nd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+                os.close(d)
+                d = nd
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=d)
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=d)
+            with os.fdopen(fd, "w") as f:
+                f.write(content)
+        finally:
+            os.close(d)
+
+
+@contextlib.contextmanager
+def session_lock(session: Session):
+    session.state_dir.parent.mkdir(parents=True, exist_ok=True)
+    with open(session.state_dir.parent / f"{session.harness.name}.lock", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"an agentbox session for {session.project} ({session.harness.name}) is already running")
+        yield
 
 
 def _free_port() -> int:
@@ -55,23 +91,32 @@ def run_session(session: Session, cmd: list[str], launch,
     providers/mode override the session's proxy policy (prefetch: registries, no provider)."""
     providers = session.harness.providers if providers is None else providers
     mode = mode or session.mode
+    with session_lock(session):
+        return _run_locked(session, cmd, launch, providers, mode)
+
+
+def _run_locked(session, cmd, launch, providers, mode) -> int:
     session.state_dir.mkdir(parents=True, exist_ok=True)
-    for rel, content in session.harness.home_files.items():
-        f = session.state_dir / rel
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(content)
+    write_home_files(session.state_dir, session.harness.home_files)
     ca_cert = ensure_ca()
     sock = socket_path(session)
     sock.unlink(missing_ok=True)
     port = _free_port()
     mitm = [sys.executable, "-c", "from mitmproxy.tools.main import mitmdump; mitmdump()",
             "-q", "--listen-host", "127.0.0.1", "--listen-port", str(port),
+            # lazy: no upstream connection (or DNS lookup) before the addon has decided
+            "--set", "connection_strategy=lazy",
             "--set", f"confdir={config_dir() / 'ca'}", "-s", str(Path(__file__).with_name("proxy_script.py"))]
     if os.environ.get("AGENTBOX_UPSTREAM_CA"):  # tests: trust a stub upstream
         mitm += ["--set", f"ssl_verify_upstream_trusted_ca={os.environ['AGENTBOX_UPSTREAM_CA']}"]
-    procs = [subprocess.Popen(mitm, env=proxy_env(session, providers, mode))]
+    ready = session.state_dir.parent / f"{session.harness.name}.ready"
+    ready.unlink(missing_ok=True)
+    procs = [subprocess.Popen(mitm, env={**proxy_env(session, providers, mode), "AGENTBOX_READY": str(ready)})]
     try:
-        _wait_for(lambda: _listening(port), procs[0], f"mitmdump on port {port}")
+        # Our own mitmdump must report running: another session's proxy on a raced port does not count.
+        _wait_for(lambda: ready.exists() and _listening(port), procs[0], f"mitmdump on port {port}")
+        if procs[0].poll() is not None:
+            raise RuntimeError("proxy exited after start")
         procs.append(subprocess.Popen(["socat", f"UNIX-LISTEN:{sock},fork,mode=600", f"TCP:127.0.0.1:{port}"]))
         _wait_for(sock.exists, procs[1], f"socket {sock}")
         return launch(session, sock, ca_cert, cmd)

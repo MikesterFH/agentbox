@@ -9,8 +9,9 @@ MANIFESTS = ("package.json", "pyproject.toml") + LOCKFILES
 
 
 def prefetch_files(project: Path) -> list[Path]:
-    files = [project / n for n in MANIFESTS if (project / n).is_file()]
-    return files + sorted(project.glob("requirements*.txt"))
+    """Regular files in the project only: a symlink could point bwrap at a host secret."""
+    files = [project / n for n in MANIFESTS] + sorted(project.glob("requirements*.txt"))
+    return [f for f in files if f.is_file() and not f.is_symlink()]
 
 
 def prefetch_commands(files: list[Path]) -> list[list[str]]:
@@ -21,10 +22,11 @@ def prefetch_commands(files: list[Path]) -> list[list[str]]:
     if "pnpm-lock.yaml" in names:
         cmds.append(["pnpm", "fetch", "--ignore-scripts"])
     if "uv.lock" in names:
-        cmds.append(["uv", "sync", "--frozen", "--no-install-project"])
+        # --no-build: wheels only, building an sdist runs its code (pip's counterpart to --ignore-scripts)
+        cmds.append(["uv", "sync", "--frozen", "--no-install-project", "--no-build"])
     for f in files:
         if f.name.startswith("requirements"):
-            cmds.append(["uv", "pip", "install", "--target", "/tmp/pip-target", "-r", f.name])
+            cmds.append(["uv", "pip", "install", "--no-build", "--target", "/tmp/pip-target", "-r", f.name])
     return cmds
 
 

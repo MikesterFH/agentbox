@@ -55,7 +55,12 @@ def _pick(name: str, value: str, allowed) -> str:
 
 def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | None, mode: str | None) -> Session:
     project = Path(project).resolve()  # the config key and the mount use the same real path
-    over = cfg.projects.get(str(project), {})
+    from .secrets import config_dir
+    for private in (config_dir(), Path.home() / ".local/state/agentbox"):
+        if private.resolve().is_relative_to(project):
+            raise ValueError(f"{project} contains {private}, which must never be mounted into a sandbox")
+    # The closest configured ancestor applies: a strict customer tree stays strict in its subdirectories.
+    over = next((cfg.projects[str(p)] for p in (project, *project.parents) if str(p) in cfg.projects), {})
     h = _pick("harness", harness or over.get("harness") or cfg.default_harness, tuple(HARNESSES))
     if h not in cfg.harnesses:
         raise ValueError(f"harness {h!r} is not enabled on this host; enabled: {', '.join(cfg.harnesses)}")

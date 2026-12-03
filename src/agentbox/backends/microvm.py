@@ -44,6 +44,8 @@ def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: l
     """Fill the runtime dir: CA, environment and start script for the guest, the vsock bridge."""
     (run / "agentbox").mkdir(parents=True, exist_ok=True)
     run.chmod(0o700)
+    for stale in run.glob("*.sock"):  # from a crashed session; would satisfy the readiness wait
+        stale.unlink()
     (run / "agentbox/ca.pem").write_bytes(Path(ca_cert).read_bytes())
     env = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in sandbox_env(session).items())
     (run / "agentbox/env").write_text(env)
@@ -69,7 +71,12 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
                 raise MicrovmError("virtiofsd did not start")
             time.sleep(0.05)
         vm = subprocess.call(cmds["runner"], cwd=run)
-        return int(exit_file.read_text()) if exit_file.exists() else (vm or 1)
+        try:  # guest-written: never follow a symlink, never trust the content
+            fd = os.open(exit_file, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd) as f:
+                return int(f.read(8).strip())
+        except (OSError, ValueError):
+            return vm or 1
     finally:
         for d in daemons:
             d.terminate()

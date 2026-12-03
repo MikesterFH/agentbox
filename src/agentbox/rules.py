@@ -64,17 +64,25 @@ def _route(policy: Policy, host: str):
     return None
 
 
+def host_allowed(policy: Policy, host: str) -> bool:
+    return _route(policy, host) is not None
+
+
 def _swap(value: str, provider: str | None, secrets: dict[str, str], minted: dict[str, str]) -> str | None:
-    """The value with its placeholder replaced, or None if it carries a foreign credential."""
-    if provider is not None:
-        ph = PLACEHOLDERS[provider]
-        if ph in value and provider in secrets:
-            return value.replace(ph, secrets[provider])
-        if provider == "github-copilot":
-            tok = next((p for p in minted if p in value), None)
-            if tok:
-                return value.replace(tok, minted[tok])
-    return None
+    """The value with its placeholder replaced, or None if it carries a foreign credential.
+    The placeholder must be the whole credential (optionally after Bearer/token)."""
+    m = re.fullmatch(r"\s*(?:((?i:bearer|token))\s+)?(\S+)\s*", value)
+    if provider is None or m is None:
+        return None
+    scheme, token = m.group(1), m.group(2)
+    real = None
+    if token == PLACEHOLDERS[provider]:
+        real = secrets.get(provider)
+    elif provider == "github-copilot":
+        real = minted.get(token)
+    if real is None:
+        return None
+    return f"{scheme} {real}" if scheme else real
 
 
 def decide(policy: Policy, req: Request, secrets: dict[str, str], minted: dict[str, str]) -> Verdict:
@@ -86,6 +94,8 @@ def decide(policy: Policy, req: Request, secrets: dict[str, str], minted: dict[s
         return Verdict(False, f"method {req.method} not allowed on {req.host}", req.headers)
     out = []
     for name, value in req.headers:
+        if provider is None and name.lower() == "cookie":
+            continue  # a registry session cookie would authenticate an attacker's account
         if name.lower() in CRED_HEADERS:
             swapped = _swap(value, provider, secrets, minted)
             if swapped is None:

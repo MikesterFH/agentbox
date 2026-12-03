@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -8,8 +9,11 @@ from agentbox.config import HostConfig, load_config, resolve
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
+    """A work dir outside $HOME (a project containing $HOME's agentbox dirs is refused)."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    return tmp_path
+    w = tmp_path / "w"
+    w.mkdir()
+    return w
 
 
 def write(tmp_path, data):
@@ -63,7 +67,7 @@ def test_state_dir_per_project_and_harness(home):
     a = home / "a"; a.mkdir(); b = home / "b"; b.mkdir()
     cfg = load_config(home / "missing.json")
     sa, sb = resolve(cfg, a, None, None, None), resolve(cfg, b, None, None, None)
-    base = home / "home" / ".local/state/agentbox"
+    base = Path(os.environ["HOME"]) / ".local/state/agentbox"
     assert sa.state_dir.parent.parent == base and sa.state_dir.name == "claude-code"
     assert len(sa.state_dir.parent.name) == 16 and sa.state_dir != sb.state_dir
 

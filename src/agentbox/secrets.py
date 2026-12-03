@@ -21,6 +21,8 @@ def _private_dir(p: Path) -> Path:
 def store(provider: str, value: str) -> None:
     if provider not in PROVIDERS:
         raise ValueError(f"unknown provider {provider!r}; allowed: {', '.join(PROVIDERS)}")
+    if not value.strip():
+        raise ValueError("empty credential")
     _private_dir(config_dir())
     d = _private_dir(config_dir() / "secrets")
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")  # created 0600

@@ -34,7 +34,7 @@ pkgs.testers.nixosTest {
     out = alice("AGENTBOX_UPSTREAM_CA=${pki}/ca.pem agentbox shell --backend bwrap proj -- bash checks.sh")
     print(out)
     assert "FAIL" not in out, out
-    assert out.count("ok ") >= 7, out
+    assert out.count("ok ") >= 9, out
     assert "-> 200" in out, "placeholder request did not reach the upstream"
 
     seen = machine.succeed("cat /tmp/stub.log")
@@ -42,24 +42,27 @@ pkgs.testers.nixosTest {
     assert "auth=Bearer sk-ant-oat01-DUMMYREAL" in seen, "real secret was not swapped in"
     assert "placeholder" not in seen, "a placeholder reached the upstream"
     assert "example.com" not in seen and "/gists" not in seen and "/user" not in seen, "a blocked request reached the upstream"
-    alice("test ! -e proj/.ssh && ls -la proj")
 
     # registries mode: GET to a registry passes; strict: blocked, and the cache is an offline overlay
-    reg = "curl -s -o /dev/null -w %{http_code} https://registry.npmjs.org/left-pad"
+    # prints <CONNECT code>:<response code>; a refused CONNECT makes curl fail, hence "; true"
+    reg = "curl -s -o /dev/null -w %{http_connect}:%{http_code} https://registry.npmjs.org/left-pad; true"
     ca = "AGENTBOX_UPSTREAM_CA=${pki}/ca.pem"
-    assert alice(f"{ca} agentbox shell --backend bwrap proj -- {reg}").strip().endswith("200")
-    assert alice(f"{ca} agentbox shell --backend bwrap --mode strict proj -- {reg}").strip().endswith("403")
+    assert alice(f"{ca} agentbox shell --backend bwrap proj -- {reg}").strip().endswith(":200")
+    assert alice(f"{ca} agentbox shell --backend bwrap --mode strict proj -- {reg}").strip().endswith("403:000")
     out = alice(f"{ca} agentbox shell --backend bwrap --mode strict proj -- bash -c \"echo \$npm_config_offline \$UV_OFFLINE; touch /cache/x && echo writable\"")
     assert "true 1" in out and "writable" in out, out
-    alice("test ! -e .local/state/agentbox/*/cache/x")  # overlay writes are thrown away
+    # overlay writes are thrown away (and the cache dir really exists, so this is not vacuous)
+    alice("for d in .local/state/agentbox/*/cache; do test -d $d && test ! -e $d/x || exit 1; done")
     machine.fail("su - alice -c 'agentbox prefetch proj'")  # no lockfile: refuses
 
     # host config from the home-manager module: default backend bwrap, a strict project
     alice("mkdir -p .config/agentbox customer && cp ${hostConfig} .config/agentbox/config.json")
     doc = alice("agentbox doctor")
     assert "project /home/alice/customer: mode=strict" in doc, doc
-    assert alice(f"{ca} agentbox shell customer -- {reg}").strip().endswith("403")
-    assert alice(f"{ca} agentbox shell proj -- {reg}").strip().endswith("200")
+    assert alice(f"{ca} agentbox shell customer -- {reg}").strip().endswith("403:000")
+    alice("mkdir -p customer/frontend")
+    assert alice(f"{ca} agentbox shell customer/frontend -- {reg}").strip().endswith("403:000")  # subdir stays strict
+    assert alice(f"{ca} agentbox shell proj -- {reg}").strip().endswith(":200")
     machine.fail("su - alice -c 'agentbox shell --harness pi proj -- true'")  # pi not enabled
   '';
 }

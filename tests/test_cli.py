@@ -22,7 +22,8 @@ def test_help_lists_commands(capsys):
 
 def test_microvm_without_kvm_names_bwrap(home, monkeypatch, capsys):
     monkeypatch.setattr(cli, "kvm_available", lambda: False)
-    assert cli.main(["run", "--backend", "microvm", str(home)]) != 0
+    (home / "p").mkdir()
+    assert cli.main(["run", "--backend", "microvm", str(home / "p")]) != 0
     assert "--backend bwrap" in capsys.readouterr().err
 
 
@@ -40,7 +41,8 @@ def test_login_stores_from_stdin(home, monkeypatch):
 
 def test_run_without_login_says_which(home, monkeypatch, capsys):
     monkeypatch.setattr(cli, "kvm_available", lambda: True)
-    assert cli.main(["run", "--backend", "bwrap", str(home)]) != 0
+    (home / "p").mkdir()
+    assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) != 0
     assert "agentbox login anthropic" in capsys.readouterr().err
 
 
