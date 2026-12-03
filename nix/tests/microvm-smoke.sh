@@ -20,7 +20,7 @@ for _ in $(seq 50); do curl -sk https://127.0.0.1 >/dev/null && break; sleep 0.1
 export AGENTBOX_VIRTIOFSD_LOG=debug XDG_RUNTIME_DIR=$t/run
 mkdir -p "$XDG_RUNTIME_DIR"
 export HOME=$t/home AGENTBOX_CONFIG_DIR=$t/home/.config/agentbox AGENTBOX_UPSTREAM_CA=$t/ca.pem
-mkdir -p "$HOME/proj" && cp "$here/../../docs/specs/spike-checks.sh" "$HOME/proj/checks.sh"
+mkdir -p "$HOME/proj" && cp "$here/isolation-checks.sh" "$HOME/proj/checks.sh"
 echo sk-ant-oat01-DUMMYREAL | "$agentbox" login anthropic
 # script(1) gives the VM's serial console a terminal; the whole console lands in console.log.
 cmd="$(printf '%q ' "$agentbox" shell --backend microvm "$HOME/proj" -- bash checks.sh)"

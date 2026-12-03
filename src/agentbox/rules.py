@@ -20,7 +20,8 @@ PLACEHOLDERS = {
 }
 # provider -> [(host regex, allowed methods or None for any)]
 PROVIDER_HOSTS = {
-    "anthropic": [(r"api\.anthropic\.com", None)],
+    # platform.claude.com: Claude Code's startup connectivity check (read-only).
+    "anthropic": [(r"api\.anthropic\.com", None), (r"platform\.claude\.com", READ_METHODS)],
     "github-copilot": [(r"api\.github\.com", READ_METHODS), (r"(.+\.)?githubcopilot\.com", None)],
     "litellm": [],  # its host comes from the host config: Policy.litellm_host
 }

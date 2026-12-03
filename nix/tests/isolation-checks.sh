@@ -12,6 +12,10 @@ t "POST to github blocked"         "$(c -X POST https://api.github.com/gists)"  
 t "spoofed Host header blocked"    "$(c -H 'Host: api.anthropic.com' -H 'authorization: Bearer sk-ant-oat01-agentbox-placeholder' http://example.com/)" "403 blocked"
 t "CONNECT to unknown host refused" "$(curl -s -o /dev/null -p -w '%{http_connect}' --max-time 10 http://example.com:2222/ 2>/dev/null)" "403"
 t "no ssh dir"                     "$([ -e "$HOME/.ssh" ] && echo present || echo absent)"            "absent"
-t "real home invisible"            "$(ls /home)"                                                      "agent"
-code=$(c -H 'authorization: Bearer sk-ant-oat01-agentbox-placeholder' -H 'anthropic-beta: oauth-2025-04-20' https://api.anthropic.com/v1/models)
+if [ "$(uname)" = Darwin ]; then  # seatbelt: host paths, the real home just unreadable
+  t "real home invisible"          "$(ls "/Users/$(id -un)" >/dev/null 2>&1 && echo readable || echo denied)" "denied"
+else
+  t "real home invisible"          "$(ls /home)"                                                      "agent"
+fi
+code=$(c -H 'authorization: Bearer sk-ant-oat01-agentbox-placeholder' -H 'anthropic-beta: oauth-2025-04-20' -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models)
 echo "info anthropic via placeholder -> $code (200 = token swapped and accepted)"

@@ -78,6 +78,12 @@ def test_config_reads_litellm(tmp_path):
     assert load_config(c).litellm == {"url": "https://litellm.corp.example", "caFile": "/ca.pem"}
 
 
+def test_config_drops_trailing_v1(tmp_path):
+    c = tmp_path / "config.json"
+    c.write_text(json.dumps({"litellm": {"url": "https://litellm.corp.example/v1/"}}))
+    assert load_config(c).litellm == {"url": "https://litellm.corp.example"}
+
+
 # --- model list and CA bundle ---------------------------------------------
 def test_fetch_models_sends_real_key_and_reads_ids():
     seen = {}
@@ -107,6 +113,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
     (tmp_path / "cfg").mkdir()
     (tmp_path / "p").mkdir()
+    monkeypatch.setattr(cli, "HOST", "linux")  # run --backend bwrap below, also when built on a Mac
     return tmp_path
 
 

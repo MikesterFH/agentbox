@@ -6,8 +6,6 @@ holds the real logins and lets requests through only to the model provider
 (and, in `registries` mode, GET-only package registries).
 A company LiteLLM gateway can be a provider too.
 
-Design: `docs/specs/2026-12-03-agentbox-design.md`.
-
 ## What it protects against
 
 - **Accidents:** the agent sees the project (read-write at `/work`) and its
@@ -36,7 +34,7 @@ programs.agentbox = {
   enable = true;
   harnesses = [ "claude-code" "copilot" ];
   defaultHarness = "claude-code";
-  defaultBackend = "bwrap";            # "microvm" (default) needs /dev/kvm
+  defaultBackend = "bwrap";            # "microvm" (Linux default) needs /dev/kvm; macOS: "seatbelt"
   projects."/home/me/dev/client/acme".mode = "strict";
   # optional, for pi and opencode; keep the URL in private config, not a repo
   litellm = { url = "https://litellm.corp.example"; caFile = ./corp-ca.pem; };
@@ -90,15 +88,22 @@ without it.
 
 ## Backends
 
-- `microvm` (default): a microVM per session. Needs `/dev/kvm`; without it
-  agentbox stops and names `--backend bwrap`, never falls back silently.
+- `microvm` (default on Linux): a microVM per session. Needs `/dev/kvm`;
+  without it agentbox stops and names `--backend bwrap`, never falls back
+  silently.
 - `bwrap`: bubblewrap with every namespace unshared. Linux/WSL only. Weaker:
   the agent shares the host kernel.
+- `seatbelt` (default on macOS): `sandbox-exec` with a deny-by-default
+  profile. The only network exit is a per-session loopback port to the proxy;
+  the real home is unreadable except the project and the session's own home;
+  no Keychain, `open` or other system services. Weaker than bwrap: no mount
+  namespace, so the agent sees host paths outside the home. `strict` mode is
+  not supported yet.
 
 ## Not covered
 
-Native Windows (use WSL), a macOS Seatbelt backend, git push from inside (push
-from the host), and a repo-side config file.
+Native Windows (use WSL), a microVM on macOS, git push from inside (push from
+the host), and a repo-side config file.
 
 ## Development
 
@@ -106,3 +111,7 @@ from the host), and a repo-side config file.
 nix develop -c pytest -q                       # unit tests
 nix flake check                                # package + VM end-to-end test (Linux)
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

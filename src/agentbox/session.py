@@ -25,6 +25,10 @@ def socket_path(session: Session) -> Path:
     return base / f"{session.state_dir.parent.name}-{session.harness.name}.sock"
 
 
+def socat_log(session: Session) -> Path:
+    return session.state_dir.parent / "socat.log"
+
+
 def write_home_files(state: Path, files: dict[str, str]) -> None:
     """Write into the sandbox-writable home without following anything the sandbox planted."""
     for rel, content in files.items():
@@ -125,7 +129,10 @@ def _run_locked(session, cmd, launch, providers, mode) -> int:
         _wait_for(lambda: ready.exists() and _listening(port), procs[0], f"mitmdump on port {port}")
         if procs[0].poll() is not None:
             raise RuntimeError("proxy exited after start")
-        procs.append(subprocess.Popen(["socat", f"UNIX-LISTEN:{sock},fork,mode=600", f"TCP:127.0.0.1:{port}"]))
+        # A reset from the proxy (every blocked request) and the exit on SIGTERM are not the user's concern.
+        with open(socat_log(session), "a") as log:
+            procs.append(subprocess.Popen(["socat", f"UNIX-LISTEN:{sock},fork,mode=600", f"TCP:127.0.0.1:{port}"],
+                                          stderr=log))
         _wait_for(sock.exists, procs[1], f"socket {sock}")
         return launch(session, sock, ca_cert, cmd)
     finally:

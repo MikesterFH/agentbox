@@ -89,3 +89,9 @@ def test_github_token_swapped_on_get():
     v = decide(COPILOT, req("api.github.com", "GET",
                [("Authorization", "token " + PLACEHOLDERS["github-copilot"])], "/copilot_internal/v2/token"), SECRETS, {})
     assert v.allow and hdr(v, "authorization") == ["token github_pat_REAL"]
+
+
+def test_claude_startup_check_read_only():
+    assert decide(CLAUDE, req("platform.claude.com"), SECRETS, {}).allow
+    assert not decide(CLAUDE, req("platform.claude.com", "POST"), SECRETS, {}).allow
+    assert not decide(COPILOT, req("platform.claude.com"), SECRETS, {}).allow

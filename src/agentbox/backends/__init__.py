@@ -1,16 +1,18 @@
-"""Sandbox backends. Both give the agent the same environment."""
+"""Sandbox backends. All give the agent the same environment."""
 import os
 
 from ..config import Session
 
 
-def sandbox_env(session: Session) -> dict[str, str]:
-    """Environment inside any sandbox: the proxy at 127.0.0.1:8080, the CA, placeholders only."""
+def sandbox_env(session: Session, home: str = "/home/agent", ca: str = "/run/agentbox/ca.pem",
+                port: int = 8080) -> dict[str, str]:
+    """Environment inside any sandbox: the proxy on 127.0.0.1, the CA, placeholders only.
+    home/ca/port differ only where the sandbox sees host paths and the host's loopback (seatbelt)."""
+    proxy = f"http://127.0.0.1:{port}"
     return {
-        "HOME": "/home/agent", "TERM": os.environ.get("TERM", "xterm-256color"),
-        "HTTPS_PROXY": "http://127.0.0.1:8080", "HTTP_PROXY": "http://127.0.0.1:8080",
-        "https_proxy": "http://127.0.0.1:8080", "http_proxy": "http://127.0.0.1:8080",
+        "HOME": home, "TERM": os.environ.get("TERM", "xterm-256color"),
+        "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "http_proxy": proxy,
         "NODE_USE_ENV_PROXY": "1",
-        "NODE_EXTRA_CA_CERTS": "/run/agentbox/ca.pem", "SSL_CERT_FILE": "/run/agentbox/ca.pem",
+        "NODE_EXTRA_CA_CERTS": ca, "SSL_CERT_FILE": ca,
         **session.harness.env,
     }
