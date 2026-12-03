@@ -22,7 +22,7 @@
       packages = forAll (pkgs: { default = pkgs.callPackage ./nix/package.nix { }; });
 
       checks = forAll (pkgs:
-        let agentbox = self.packages.${pkgs.system}.default; in
+        let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in
         { pytest = agentbox; }
         // lib.optionalAttrs pkgs.stdenv.isLinux {
           e2e-bwrap = import ./nix/tests/bwrap.nix { inherit pkgs agentbox; };

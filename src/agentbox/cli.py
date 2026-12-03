@@ -77,8 +77,10 @@ def _start(args, cmd) -> int:
     from .session import run_session
     if s.backend == "bwrap":
         from .backends.bwrap import bwrap_argv
+        from .prefetch import cache_dir
+        cache = cache_dir(s) if s.mode == "strict" else None
         return run_session(s, cmd or list(s.harness.command),
-                           lambda sess, sock, ca: bwrap_argv(sess, sock, ca, [], cmd or list(sess.harness.command)))
+                           lambda sess, sock, ca, c: bwrap_argv(sess, sock, ca, [], c, cache=cache))
     from .backends import microvm
     return microvm.run(s, cmd)
 

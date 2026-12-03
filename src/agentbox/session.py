@@ -42,15 +42,19 @@ def _listening(port: int) -> bool:
         return False
 
 
-def proxy_env(session: Session) -> dict[str, str]:
+def proxy_env(session: Session, providers: tuple[str, ...], mode: str) -> dict[str, str]:
     return {**os.environ,
             "PYTHONPATH": os.pathsep.join(sys.path),
-            "AGENTBOX_POLICY": json.dumps({"providers": session.harness.providers, "mode": session.mode}),
+            "AGENTBOX_POLICY": json.dumps({"providers": providers, "mode": mode}),
             "AGENTBOX_LOG": str(session.state_dir.parent / "proxy.log")}
 
 
-def run_session(session: Session, cmd: list[str], backend_argv) -> int:
-    """backend_argv(session, sock, ca_cert) -> argv of the sandbox running cmd."""
+def run_session(session: Session, cmd: list[str], backend_argv,
+                providers: tuple[str, ...] | None = None, mode: str | None = None) -> int:
+    """backend_argv(session, sock, ca_cert, cmd) -> argv of the sandbox running cmd.
+    providers/mode override the session's proxy policy (prefetch: registries, no provider)."""
+    providers = session.harness.providers if providers is None else providers
+    mode = mode or session.mode
     session.state_dir.mkdir(parents=True, exist_ok=True)
     for rel, content in session.harness.home_files.items():
         f = session.state_dir / rel
@@ -65,12 +69,12 @@ def run_session(session: Session, cmd: list[str], backend_argv) -> int:
             "--set", f"confdir={config_dir() / 'ca'}", "-s", str(Path(__file__).with_name("proxy_script.py"))]
     if os.environ.get("AGENTBOX_UPSTREAM_CA"):  # tests: trust a stub upstream
         mitm += ["--set", f"ssl_verify_upstream_trusted_ca={os.environ['AGENTBOX_UPSTREAM_CA']}"]
-    procs = [subprocess.Popen(mitm, env=proxy_env(session))]
+    procs = [subprocess.Popen(mitm, env=proxy_env(session, providers, mode))]
     try:
         _wait_for(lambda: _listening(port), procs[0], f"mitmdump on port {port}")
         procs.append(subprocess.Popen(["socat", f"UNIX-LISTEN:{sock},fork,mode=600", f"TCP:127.0.0.1:{port}"]))
         _wait_for(sock.exists, procs[1], f"socket {sock}")
-        return subprocess.call(backend_argv(session, sock, ca_cert))
+        return subprocess.call(backend_argv(session, sock, ca_cert, cmd))
     finally:
         for p in procs:
             p.terminate()

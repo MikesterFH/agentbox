@@ -43,5 +43,15 @@ pkgs.testers.nixosTest {
     assert "placeholder" not in seen, "a placeholder reached the upstream"
     assert "example.com" not in seen and "/gists" not in seen and "/user" not in seen, "a blocked request reached the upstream"
     alice("test ! -e proj/.ssh && ls -la proj")
+
+    # registries mode: GET to a registry passes; strict: blocked, and the cache is an offline overlay
+    reg = "curl -s -o /dev/null -w %{http_code} https://registry.npmjs.org/left-pad"
+    ca = "AGENTBOX_UPSTREAM_CA=${pki}/ca.pem"
+    assert alice(f"{ca} agentbox shell --backend bwrap proj -- {reg}").strip().endswith("200")
+    assert alice(f"{ca} agentbox shell --backend bwrap --mode strict proj -- {reg}").strip().endswith("403")
+    out = alice(f"{ca} agentbox shell --backend bwrap --mode strict proj -- bash -c \"echo \$npm_config_offline \$UV_OFFLINE; touch /cache/x && echo writable\"")
+    assert "true 1" in out and "writable" in out, out
+    alice("test ! -e .local/state/agentbox/*/cache/x")  # overlay writes are thrown away
+    machine.fail("su - alice -c 'agentbox prefetch proj'")  # no lockfile: refuses
   '';
 }
