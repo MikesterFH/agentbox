@@ -7,12 +7,23 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       # mitmproxy needs aioquic < 1.3, as nixpkgs' own top-level mitmproxy does.
-      python = pkgs: pkgs.python3.override { packageOverrides = f: _: { aioquic = f.aioquic_1_2; }; };
-      forAll = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs { inherit system; config.allowUnfree = true; }));
+      overlay = final: prev: {
+        python3 = prev.python3.override { packageOverrides = f: _: { aioquic = f.aioquic_1_2; }; };
+        python3Packages = final.python3.pkgs;
+      };
+      forAll = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs {
+        inherit system;
+        config.allowUnfree = true; # claude-code, github-copilot-cli
+        overlays = [ overlay ];
+      }));
     in {
+      packages = forAll (pkgs: { default = pkgs.callPackage ./nix/package.nix { }; });
+
+      checks = forAll (pkgs: { pytest = self.packages.${pkgs.system}.default; });
+
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ ((python pkgs).withPackages (ps: [ ps.mitmproxy ps.pytest ])) ];
+          packages = [ (pkgs.python3.withPackages (ps: [ ps.mitmproxy ps.pytest ])) pkgs.bubblewrap pkgs.socat ];
         };
       });
     };
