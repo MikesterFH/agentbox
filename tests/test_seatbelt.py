@@ -69,3 +69,51 @@ def test_local_server_port_opens_only_that_port(tmp_path):
     sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1, (47811,))
     assert '(allow network-bind network-inbound (local ip "localhost:47811"))' in sb
     assert '(remote ip "localhost:47811")' in sb and "localhost:*" not in sb
+
+
+def test_seatbelt_denies_write_to_project_file(env):
+    home, s, _, _ = env
+    (s.project / "agentbox.nix").write_text("{}")
+    argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
+    assert argv[2].rstrip("\n").endswith(f'(deny file-write* (literal "{s.project.resolve()}/agentbox.nix"))')
+
+
+def test_seatbelt_no_deny_for_symlinks(env):
+    home, s, _, _ = env
+    (s.project / "m").write_text("{}")
+    (s.project / ".mcp.json").symlink_to("m")
+    argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
+    assert ".mcp.json" not in argv[2]
+
+
+def test_run_group_kills_daemonized_children(tmp_path):
+    import os
+    import time
+
+    from agentbox.backends.seatbelt import run_group
+    pidfile = tmp_path / "pid"
+    assert run_group(["sh", "-c", f"sleep 60 & echo $! > {pidfile}"], dict(os.environ), tmp_path, grace=0.2) == 0
+    pid = int(pidfile.read_text())
+    time.sleep(0.1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_run_group_handles_a_stopped_child(tmp_path, monkeypatch):
+    import os
+
+    from agentbox.backends import seatbelt
+    suspended = []
+    monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))  # stands in for stopping ourselves
+    assert seatbelt.run_group(["sh", "-c", "kill -TSTP $$; exit 7"], dict(os.environ), tmp_path, grace=0.1) == 7
+    assert suspended == [1]
+
+
+def test_run_group_continues_instead_of_suspending_on_ttin(tmp_path, monkeypatch):
+    import os
+
+    from agentbox.backends import seatbelt
+    suspended = []
+    monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))
+    assert seatbelt.run_group(["sh", "-c", "kill -TTIN $$; exit 3"], dict(os.environ), tmp_path, grace=0.1) == 3
+    assert suspended == []

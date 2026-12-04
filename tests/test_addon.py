@@ -61,3 +61,19 @@ def test_blocked_response_not_rewritten(tmp_path):
     a.request(f)
     a.response(f)
     assert f.response.status_code == 403
+
+
+def test_from_env_loads_integration_secrets(tmp_path, monkeypatch):
+    import json
+    from agentbox import addon, secrets
+    monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
+    ado = {"name": "ado", "hosts": ["dev.azure.com"], "credential": {"type": "token", "header": "authorization", "scheme": "basic"}}
+    secrets.store_integration(ado, "PAT")
+    monkeypatch.setenv("AGENTBOX_POLICY", json.dumps({"providers": [], "mode": "registries", "integrations": [ado]}))
+    monkeypatch.setenv("AGENTBOX_LOG", str(tmp_path / "log"))
+    assert addon.from_env().secrets["ado"] == "PAT"
+
+
+def test_annotations_resolve():
+    import typing
+    assert typing.get_type_hints(Agentbox.__init__)["policy"] is Policy

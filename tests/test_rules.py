@@ -1,4 +1,9 @@
-from agentbox.rules import PLACEHOLDERS, Policy, Request, decide, mint
+import base64
+
+import pytest
+
+from agentbox.rules import (PLACEHOLDERS, Credential, Integration, Policy, Request, decide, host_rule, mint,
+                            placeholder, policy_from_json)
 
 SECRETS = {"anthropic": "sk-ant-oat01-REAL", "github-copilot": "github_pat_REAL"}
 CLAUDE = Policy(providers=("anthropic",), mode="registries")
@@ -95,3 +100,77 @@ def test_claude_startup_check_read_only():
     assert decide(CLAUDE, req("platform.claude.com"), SECRETS, {}).allow
     assert not decide(CLAUDE, req("platform.claude.com", "POST"), SECRETS, {}).allow
     assert not decide(COPILOT, req("platform.claude.com"), SECRETS, {}).allow
+
+
+ADO = Integration("azure-devops", (host_rule({"host": "dev.azure.com", "methods": "any"}),),
+                  Credential("token", "authorization", "basic"))
+NUGET = host_rule("api.nuget.org")
+POL = Policy(providers=("anthropic",), mode="strict", integrations=(ADO,), hosts=(NUGET,))
+SEC = {**SECRETS, "azure-devops": "REALPAT"}
+
+
+def basic(user, pw): return "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()
+
+
+def test_integration_basic_password_swapped():
+    v = decide(POL, req("dev.azure.com", "POST", [("Authorization", basic("", placeholder("azure-devops")))]), SEC, {})
+    assert v.allow and hdr(v, "authorization") == [basic("", "REALPAT")]
+
+
+def test_integration_placeholder_not_swapped_on_other_host():
+    v = decide(POL, req("api.anthropic.com", "POST", [("Authorization", "Bearer " + placeholder("azure-devops"))]), SEC, {})
+    assert not v.allow
+
+
+def test_integration_without_login_blocked():
+    v = decide(POL, req("dev.azure.com", "GET", [("Authorization", basic("", placeholder("azure-devops")))]), SECRETS, {})
+    assert not v.allow and "placeholder" in v.reason
+
+
+def test_extra_host_read_only_in_strict_mode():
+    assert decide(POL, req("api.nuget.org"), SEC, {}).allow
+    assert not decide(POL, req("api.nuget.org", "POST"), SEC, {}).allow
+
+
+def test_extra_host_drops_foreign_credentials():
+    assert not decide(POL, req("api.nuget.org", "GET", [("Authorization", "Bearer x")]), SEC, {}).allow
+
+
+@pytest.mark.parametrize("host,ok", [("x.visualstudio.com", True), ("a.b.visualstudio.com", True),
+                                     ("visualstudio.com", False), ("evilvisualstudio.com", False)])
+def test_wildcard_host(host, ok):
+    assert host_rule("*.visualstudio.com").matches(host) is ok
+
+
+def test_custom_header_swapped():
+    i = Integration("gl", (host_rule({"host": "gitlab.example", "methods": "any"}),), Credential("token", "private-token"))
+    v = decide(Policy((), "strict", integrations=(i,)), req("gitlab.example", "GET", [("Private-Token", placeholder("gl"))]), {"gl": "R"}, {})
+    assert v.allow and hdr(v, "private-token") == ["R"]
+
+
+def test_policy_from_json_roundtrip():
+    p = policy_from_json({"providers": ["anthropic"], "mode": "strict", "hosts": ["api.nuget.org"],
+                          "integrations": [{"name": "azure-devops", "hosts": [{"host": "dev.azure.com", "methods": "any"}],
+                                            "credential": {"type": "token", "header": "authorization", "scheme": "basic"}}]})
+    assert p.integrations[0] == ADO and p.hosts == (NUGET,)
+
+
+def test_placeholder_format():
+    assert placeholder("azure-devops") == "agentbox-azure-devops-placeholder"
+
+
+@pytest.mark.parametrize("name", ["Bad", "anthropic", ""])
+def test_policy_from_json_rejects_bad_names(name):
+    with pytest.raises(ValueError):
+        policy_from_json({"providers": [], "mode": "strict", "integrations": [{"name": name, "hosts": [], "credential": None}]})
+
+
+def test_integration_without_credential_drops_cookie():
+    i = Integration("plain", (host_rule({"host": "plain.example", "methods": "any"}),), None)
+    v = decide(Policy((), "strict", integrations=(i,)), req("plain.example", "GET", [("Cookie", "s=evil"), ("X-A", "1")]), {}, {})
+    assert v.allow and hdr(v, "cookie") == [] and hdr(v, "x-a") == ["1"]
+
+
+def test_integration_with_credential_drops_cookie_and_swaps():
+    v = decide(POL, req("dev.azure.com", "GET", [("Cookie", "s=evil"), ("Authorization", basic("", placeholder("azure-devops")))]), SEC, {})
+    assert v.allow and hdr(v, "cookie") == [] and hdr(v, "authorization") == [basic("", "REALPAT")]

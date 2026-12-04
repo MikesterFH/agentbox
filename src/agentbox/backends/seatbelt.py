@@ -5,10 +5,15 @@ state dir, the rest of the real home is unreadable, and the only writable places
 are the project and that state dir. Weaker than microvm: the agent shares the host
 kernel and the host's loopback, where a per-session socat port leads to the proxy.
 """
+import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 from ..config import Session
+from ..guard import PROTECTED_PATHS, plain_file
+from ..harness import harness_command
 from . import sandbox_env
 from .bwrap import sandbox_path
 
@@ -60,6 +65,7 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_p
         # a server the agent runs for itself (opencode): only this port, never the host's other services
         *(f'(allow network-bind network-inbound (local ip "localhost:{p}"))\n'
           f'(allow network-outbound (remote ip "localhost:{p}"))' for p in local_ports),
+        *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if plain_file(project, rel)),
     ]) + "\n"
 
 
@@ -68,9 +74,54 @@ def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str],
     """argv and the complete (cleared) environment for one sandboxed command."""
     home, project, state = Path.home().resolve(), session.project.resolve(), session.state_dir.resolve()
     ca = Path(ca_cert).resolve()
-    env = {"PATH": sandbox_path(), "TMPDIR": str(state / ".tmp"),
-           **sandbox_env(session, home=str(state), ca=str(ca), port=port)}
+    env = {**sandbox_env(session, home=str(state), ca=str(ca), port=port),
+           "PATH": sandbox_path(session), "TMPDIR": str(state / ".tmp")}
     return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port, local_ports), *cmd], env
+
+
+def _foreground(pgid: int) -> None:
+    """Hand the terminal to pgid (no-op without a tty). SIGTTOU is ignored while doing it."""
+    if not os.isatty(0):
+        return
+    old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    try:
+        os.tcsetpgrp(0, pgid)
+    except OSError:
+        pass
+    signal.signal(signal.SIGTTOU, old)
+
+
+def _suspend_self() -> None:
+    os.kill(os.getpid(), signal.SIGSTOP)
+
+
+def run_group(argv: list[str], env: dict[str, str], cwd: Path, grace: float = 1.0) -> int:
+    """Run in its own process group (made the terminal's foreground group), then kill the whole group:
+    a daemonized child must not outlive the session and write after the guard ran. Ctrl-Z stops the
+    child's group, not us: we stop too, and continue the group when resumed.
+    shortcut: a child that calls setsid() escapes the group; the guard's fingerprint warning at the next start catches it."""
+    p = subprocess.Popen(argv, env=env, cwd=cwd, process_group=0)
+    try:
+        _foreground(p.pid)
+        while True:
+            _, st = os.waitpid(p.pid, os.WUNTRACED)
+            if not os.WIFSTOPPED(st):
+                break
+            if os.WSTOPSIG(st) == signal.SIGTSTP:  # Ctrl-Z: stop with it; TTIN/TTOU only mean "not foreground yet"
+                _foreground(os.getpgrp())
+                _suspend_self()
+            _foreground(p.pid)
+            os.killpg(p.pid, signal.SIGCONT)
+        p.returncode = os.waitstatus_to_exitcode(st)
+        return p.returncode
+    finally:
+        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
+            try:
+                os.killpg(p.pid, sig)
+            except ProcessLookupError:
+                break
+            time.sleep(wait)
+        _foreground(os.getpgrp())
 
 
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
@@ -87,11 +138,11 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
     try:
         _wait_for(lambda: _listening(port), bridge, f"socat on port {port}")
         local = ()
-        if session.harness.name == "opencode" and cmd == list(session.harness.command):
+        if session.harness.name == "opencode" and cmd == harness_command(session):
             local = (_free_port(),)
             cmd = opencode_cmd(local[0])
         argv, env = seatbelt_argv(session, ca_cert, port, cmd, local)
-        return subprocess.call(argv, env=env, cwd=session.project)
+        return run_group(argv, env, session.project)
     finally:
         bridge.terminate()
         bridge.wait()

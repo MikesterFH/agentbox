@@ -1,4 +1,4 @@
-{ lib, stdenv, python3Packages, pkgs, bubblewrap, socat, virtiofsd, vmRunner ? null }:
+{ lib, stdenv, python3Packages, pkgs, bubblewrap, socat, virtiofsd, nixpkgsSrc, microvmSrc }:
 
 python3Packages.buildPythonApplication {
   pname = "agentbox";
@@ -16,8 +16,10 @@ python3Packages.buildPythonApplication {
     "--prefix" "PATH" ":" "${lib.makeBinPath ([ socat ] ++ lib.optional stdenv.hostPlatform.isLinux bubblewrap)}"
     # PATH inside the sandbox: the harnesses plus a minimal shell userland.
     "--set-default" "AGENTBOX_SANDBOX_PATH" (lib.makeBinPath (import ./sandbox-tools.nix pkgs))
-  ] ++ lib.optionals (vmRunner != null) [
-    "--set-default" "AGENTBOX_VM_RUNNER" "${vmRunner}"
+    # session.nix and its imports, evaluated at run time against the same nixpkgs.
+    "--set" "AGENTBOX_NIX" "${./.}"
+    "--set" "AGENTBOX_NIXPKGS" "${nixpkgsSrc}"
+  ] ++ lib.optionals stdenv.hostPlatform.isLinux [ "--set" "AGENTBOX_MICROVM" "${microvmSrc}" ] ++ lib.optionals stdenv.hostPlatform.isLinux [
     "--set-default" "AGENTBOX_VIRTIOFSD" "${lib.getExe virtiofsd}"
   ];
 

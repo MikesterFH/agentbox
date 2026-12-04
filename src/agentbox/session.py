@@ -3,7 +3,9 @@ import contextlib
 import fcntl
 import json
 import os
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -12,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .config import Session
-from .harness import home_files_for
+from .harness import NEUTRALISE, NEUTRALISE_KEYS, home_files_for
 from .secrets import config_dir, ensure_ca
 
 
@@ -63,6 +65,71 @@ def write_home_files(state: Path, files: dict[str, str | bytes]) -> None:
             os.close(d)
 
 
+def neutralise(state: Path, paths: tuple[str, ...]) -> None:
+    """Remove what the sandbox may have installed, without following anything it planted:
+    a symlink (anywhere on the way) is unlinked itself, a real directory is removed recursively."""
+    for rel in paths:
+        d = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parts = Path(rel).parts
+            for i, name in enumerate(parts):
+                try:
+                    st = os.stat(name, dir_fd=d, follow_symlinks=False)
+                except FileNotFoundError:
+                    break
+                if i < len(parts) - 1 and stat.S_ISDIR(st.st_mode):
+                    nd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+                    os.close(d)
+                    d = nd
+                elif stat.S_ISDIR(st.st_mode):
+                    shutil.rmtree(name, dir_fd=d)
+                else:  # a file, or a symlink planted anywhere on the way: remove it, never follow it
+                    os.unlink(name, dir_fd=d)
+                    break
+        finally:
+            os.close(d)
+
+
+def neutralise_keys(state: Path, files: dict[str, tuple[str, ...]]) -> None:
+    """Drop the given keys from JSON files in the home. A symlink, unparsable or non-object file is removed;
+    the rewrite goes through a new file renamed into place, so nothing the sandbox planted is followed."""
+    for rel, keys in files.items():
+        d = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            *parents, name = Path(rel).parts
+            try:
+                for part in parents:
+                    nd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+                    os.close(d)
+                    d = nd
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=d)
+            except FileNotFoundError:
+                continue
+            except OSError:  # a symlink (or a non-directory parent): remove the link itself
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=d)
+                continue
+            with os.fdopen(fd) as f:
+                try:
+                    data = json.load(f)
+                except ValueError:
+                    data = None
+            if not isinstance(data, dict):
+                os.unlink(name, dir_fd=d)
+            elif any(k in data for k in keys):
+                for k in keys:
+                    data.pop(k, None)
+                tmp = f".{name}.agentbox-tmp"
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp, dir_fd=d)
+                nfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=d)
+                with os.fdopen(nfd, "w") as f:
+                    json.dump(data, f)
+                os.rename(tmp, name, src_dir_fd=d, dst_dir_fd=d)
+        finally:
+            os.close(d)
+
+
 @contextlib.contextmanager
 def session_lock(session: Session):
     session.state_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -97,10 +164,13 @@ def _listening(port: int) -> bool:
 
 
 def proxy_env(session: Session, providers: tuple[str, ...], mode: str) -> dict[str, str]:
+    built = session.build.policy if session.build else {}
     return {**os.environ,
             "PYTHONPATH": os.pathsep.join(sys.path),
             "AGENTBOX_POLICY": json.dumps({"providers": providers, "mode": mode, "litellm_host":
-                                           urlsplit(session.litellm["url"]).hostname if session.litellm else None}),
+                                           urlsplit(session.litellm["url"]).hostname if session.litellm else None,
+                                           "hosts": built.get("hosts", []),
+                                           "integrations": session.build.active(session.harness.name) if session.build else []}),
             "AGENTBOX_LOG": str(session.state_dir.parent / "proxy.log")}
 
 
@@ -116,6 +186,8 @@ def run_session(session: Session, cmd: list[str], launch,
 
 def _run_locked(session, cmd, launch, providers, mode) -> int:
     session.state_dir.mkdir(parents=True, exist_ok=True)
+    neutralise(session.state_dir, NEUTRALISE[session.harness.name])
+    neutralise_keys(session.state_dir, NEUTRALISE_KEYS[session.harness.name])
     # The harness's own files (placeholder credentials) win over the seed.
     write_home_files(session.state_dir, {**seed_files(session.home_seed),
                                          **home_files_for(session.harness, session.litellm)})

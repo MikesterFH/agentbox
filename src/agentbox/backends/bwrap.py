@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from ..config import Session
+from ..guard import PROTECTED_PATHS, plain_file
 from . import sandbox_env
 
 INNER = ("socat TCP-LISTEN:8080,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agentbox/proxy.sock 2>/dev/null & "
@@ -10,8 +11,10 @@ INNER = ("socat TCP-LISTEN:8080,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/
          'exec "$@"')
 
 
-def sandbox_path() -> str:
-    """PATH inside: only Nix store entries, which the read-only /nix/store bind provides."""
+def sandbox_path(session: Session | None = None) -> str:
+    """PATH inside: the session build's tools, else only Nix store entries, which the read-only /nix/store bind provides."""
+    if session is not None and session.build:
+        return str(session.build.out / "bin")
     p = os.environ.get("AGENTBOX_SANDBOX_PATH") or os.environ.get("PATH", "")
     return ":".join(d for d in p.split(":") if d.startswith("/nix/store/"))
 
@@ -31,6 +34,9 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
           "--bind", str(session.state_dir), "/home/agent"]
     if work_files is None:
         a += ["--bind", str(session.project), "/work"]
+        for rel in PROTECTED_PATHS:  # a missing file is covered by the backstop: a placeholder would be created on the host
+            if plain_file(session.project, rel):
+                a += ["--ro-bind", str(session.project / rel), f"/work/{rel}"]
     else:
         a += ["--tmpfs", "/work"]
         for f in work_files:
@@ -45,7 +51,7 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
                      "XDG_CACHE_HOME": "/cache/xdg", "UV_PYTHON_INSTALL_DIR": "/cache/uv-python"}
         if not cache_writable:
             cache_env |= {"npm_config_offline": "true", "UV_OFFLINE": "1"}
-    env = {"PATH": sandbox_path(), **sandbox_env(session), **cache_env}
+    env = {**sandbox_env(session), "PATH": sandbox_path(session), **cache_env}
     for k, v in env.items():
         a += ["--setenv", k, v]
     return a + ["bash", "-c", INNER, "_", *cmd]
