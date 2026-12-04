@@ -88,7 +88,12 @@ def integration_secrets(integrations: list[dict]) -> tuple[dict[str, str], list[
         n = i["name"]
         if i["credential"]["type"] == "oauth":  # the proxy refreshes these on use
             if read_oauth(i) is None:
-                warn.append(f"hosts of {n} changed or no login since; run agentbox login {n}")
+                try:
+                    has = "oauth" in json.loads((config_dir() / "secrets" / n).read_text())
+                except (OSError, ValueError, TypeError):
+                    has = False
+                warn.append(f"hosts of {n} changed since login; run agentbox login {n}" if has
+                            else f"integration {n} has no login; run agentbox login {n}")
             continue
         try:
             rec = json.loads((config_dir() / "secrets" / n).read_text())

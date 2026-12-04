@@ -15,6 +15,8 @@ class Stub:
 
     def __init__(self, refresh_ok=True):
         self.posts, self.refresh_ok, stub = [], refresh_ok, self
+        self.refresh_status, self.prm_resource, self.issuer = 400, None, None
+        self.www_scope, self.prm_scopes, self.no_refresh = None, None, False
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -30,11 +32,12 @@ class Stub:
             def do_GET(self):
                 b = stub.base
                 if self.path == "/mcp":
-                    return self.send(401, {}, [("WWW-Authenticate", f'Bearer resource_metadata="{b}/prm"')])
+                    return self.send(401, {}, [("WWW-Authenticate", f'Bearer resource_metadata="{b}/prm"' + (f' scope="{stub.www_scope}"' if stub.www_scope else ""))])
                 if self.path == "/prm":
-                    return self.send(200, {"authorization_servers": [b]})
+                    return self.send(200, {"authorization_servers": [b], "resource": stub.prm_resource or b + "/mcp",
+                                                    **({"scopes_supported": stub.prm_scopes} if stub.prm_scopes else {})})
                 if self.path == "/.well-known/oauth-authorization-server":
-                    return self.send(200, {"authorization_endpoint": b + "/authorize", "token_endpoint": b + "/token",
+                    return self.send(200, {"issuer": stub.issuer or b, "authorization_endpoint": b + "/authorize", "token_endpoint": b + "/token",
                                            "registration_endpoint": b + "/register"})
                 self.send(404, {})
 
@@ -48,9 +51,9 @@ class Stub:
                 stub.posts.append(("token", d))
                 if d["grant_type"] == "refresh_token":
                     if not stub.refresh_ok:
-                        return self.send(400, {"error": "invalid_grant", "detail": d["refresh_token"]})
+                        return self.send(stub.refresh_status, {"error": "invalid_grant", "detail": d["refresh_token"]})
                     return self.send(200, {"access_token": "A2", "refresh_token": "R2", "expires_in": 3600})
-                self.send(200, {"access_token": "A1", "refresh_token": "R1", "expires_in": 3600})
+                self.send(200, {"access_token": "A1", "expires_in": 3600, **({} if stub.no_refresh else {"refresh_token": "R1"})})
 
         self.srv = HTTPServer(("127.0.0.1", 0), H)
         self.base = f"http://127.0.0.1:{self.srv.server_port}"
@@ -69,6 +72,7 @@ def stub():
 
 @pytest.fixture(autouse=True)
 def cfg(tmp_path, monkeypatch):
+    oauth._failed.clear()
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
 
 
@@ -103,10 +107,101 @@ def test_login_discovers_registers_and_exchanges(stub):
     assert tok["grant_type"] == "authorization_code" and tok["code"] == "CODE" and tok["code_verifier"]
 
 
-def test_state_mismatch_rejected(stub):
-    with pytest.raises(oauth.OAuthError, match="state"):
-        oauth.login("wix", stub.base + "/mcp", open_browser=browser("evil"))
+def hit(cb):
+    try:
+        urllib.request.urlopen(cb).read()
+    except Exception:
+        pass
+
+
+def browser_seq(*extra):
+    """Open the URL, then hit the callback with each of `extra` query dicts ({'state': None} = the real state)."""
+    def go(url):
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        cb = q["redirect_uri"][0]
+
+        def run():
+            for e in extra:
+                e = {k: (q["state"][0] if v is None else v) for k, v in e.items()}
+                hit(cb + "?" + urllib.parse.urlencode(e))
+        threading.Thread(target=run).start()
+    return go
+
+
+def test_wrong_state_is_ignored_not_fatal(stub):
+    rec = oauth.login("wix", stub.base + "/mcp", open_browser=browser_seq({"code": "X", "state": "evil"}, {"code": "CODE", "state": None}))
+    assert rec["access_token"] == "A1"
+    assert stub.posts[-1][1]["code"] == "CODE"
+
+
+def test_only_wrong_state_times_out(stub, monkeypatch):
+    monkeypatch.setattr(oauth, "LOGIN_TIMEOUT", 1)
+    with pytest.raises(oauth.OAuthError, match="timed out"):
+        oauth.login("wix", stub.base + "/mcp", open_browser=browser_seq({"code": "X", "state": "evil"}))
     assert not any(k == "token" for k, _ in stub.posts)
+
+
+def test_matching_state_error_fails_with_code(stub):
+    with pytest.raises(oauth.OAuthError, match="access_denied") as e:
+        oauth.login("wix", stub.base + "/mcp", open_browser=browser_seq({"error": "access_denied", "error_description": "SECRETDESC", "state": None}))
+    assert "state mismatch" not in str(e.value) and "SECRETDESC" not in str(e.value)
+
+
+def test_idle_connection_does_not_outlive_deadline(stub, monkeypatch):
+    import socket
+    import time
+    monkeypatch.setattr(oauth, "LOGIN_TIMEOUT", 1)
+    monkeypatch.setattr(oauth, "CONN_TIMEOUT", 0.5)
+    socks = []
+
+    def go(url):
+        port = int(urllib.parse.urlsplit(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["redirect_uri"][0]).port)
+        socks.append(socket.create_connection(("127.0.0.1", port)))  # sends nothing
+    t0 = time.monotonic()
+    with pytest.raises(oauth.OAuthError, match="timed out"):
+        oauth.login("wix", stub.base + "/mcp", open_browser=go)
+    assert time.monotonic() - t0 < 5
+
+
+def test_discovery_prm_resource_must_match(stub):
+    stub.prm_resource = "https://other.example/mcp"
+    with pytest.raises(oauth.OAuthError, match="resource"):
+        oauth.login("wix", stub.base + "/mcp", open_browser=browser())
+
+
+def test_discovery_issuer_must_match(stub):
+    stub.issuer = "https://other.example"
+    with pytest.raises(oauth.OAuthError, match="issuer"):
+        oauth.login("wix", stub.base + "/mcp", open_browser=browser())
+
+
+def auth_query(stub, **kw):
+    urls = []
+    b = browser()
+    oauth.login("wix", stub.base + "/mcp", open_browser=lambda u: (urls.append(u), b(u)), **kw)
+    return urllib.parse.parse_qs(urllib.parse.urlsplit(urls[0]).query)
+
+
+def test_scope_from_www_authenticate_over_prm(stub):
+    stub.www_scope, stub.prm_scopes = "a b", ["c"]
+    assert auth_query(stub)["scope"] == ["a b"]
+
+
+def test_scope_from_prm_and_resource_sent(stub):
+    stub.prm_scopes = ["read", "write"]
+    assert auth_query(stub)["scope"] == ["read write"]
+    assert stub.posts[-1][1]["resource"] == stub.base + "/mcp"
+
+
+def test_login_without_refresh_token_ok_then_expiry_warns(stub):
+    stub.no_refresh = True
+    rec = oauth.login("wix", stub.base + "/mcp", open_browser=browser(), now=lambda: 1000.0)
+    assert rec["refresh_token"] is None and rec["access_token"] == "A1"
+    i = integ(stub)
+    secrets.store_oauth(i, rec)
+    with pytest.raises(oauth.OAuthError, match="expired; run agentbox login wix"):
+        oauth.access_token(i, 1e9)
+    assert not any(d.get("grant_type") == "refresh_token" for _, d in stub.posts if _ == "token")
 
 
 def test_non_https_endpoints_rejected():
@@ -133,6 +228,7 @@ def test_access_token_refreshes_when_expiring(stub):
     i = stored(stub, 1000.0)
     assert oauth.access_token(i, 950.0) == "A2"
     assert stub.posts[-1][1]["grant_type"] == "refresh_token" and stub.posts[-1][1]["refresh_token"] == "R1"
+    assert stub.posts[-1][1]["resource"] == stub.base + "/mcp"
     rec = secrets.read_oauth(i)  # rotated, still bound
     assert rec["refresh_token"] == "R2" and rec["expires_at"] == 4550.0
 
@@ -189,3 +285,58 @@ def test_record_never_in_logs(stub, tmp_path, capsys):
     seen = log.read_text() + capsys.readouterr().out + capsys.readouterr().err + f.response.text
     for tok in ("R1", "A1", "R2", "A2"):
         assert tok not in seen
+
+
+def refreshes(stub):
+    return sum(1 for k, d in stub.posts if k == "token" and d["grant_type"] == "refresh_token")
+
+
+def test_dead_refresh_token_fails_fast_and_logs(stub, tmp_path):
+    stub.refresh_ok = False  # 400 invalid_grant
+    i = stored(stub, 0.0)
+    log = tmp_path / "proxy.log"
+    sec = addon.OAuthSecrets({}, [i], log)
+    assert sec.get("wix") is None and sec.get("wix") is None and sec.get("wix") is None
+    assert refreshes(stub) == 1
+    assert "login of wix expired; run agentbox login wix" in log.read_text()
+    assert "R1" not in log.read_text()
+
+
+def test_transient_refresh_failure_backs_off(stub):
+    stub.refresh_ok, stub.refresh_status = False, 503
+    i = stored(stub, 0.0)
+    for t in (1.0, 2.0, 10.0):
+        with pytest.raises(oauth.OAuthError):
+            oauth.access_token(i, t)
+    assert refreshes(stub) == 1
+    stub.refresh_ok = True
+    assert oauth.access_token(i, 40.0) == "A2" and refreshes(stub) == 2
+
+
+def test_rotation_by_another_process_skips_refresh(stub):
+    import fcntl
+    import os
+    i = stored(stub, 0.0)
+    lock = secrets.config_dir() / "secrets" / "wix.lock"
+    assert oct(lock.stat().st_mode & 0o777) == "0o600" if lock.exists() else True
+    fd = os.open(secrets.config_dir() / "secrets" / "wix.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    out = []
+    t = threading.Thread(target=lambda: out.append(oauth.access_token(i, 1.0)))
+    t.start()
+    t.join(0.5)
+    assert t.is_alive() and not out  # waits on the cross-process lock
+    secrets.store_oauth(i, {"token_endpoint": stub.base + "/token", "client_id": "cid", "refresh_token": "RX",
+                            "access_token": "AX", "expires_at": 1e9})
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    t.join(5)
+    os.close(fd)
+    assert out == ["AX"] and refreshes(stub) == 0
+
+
+def test_no_login_vs_changed_warnings(stub):
+    i = integ(stub)
+    assert "has no login" in secrets.integration_secrets([i])[1][0]
+    stored(stub, 1.0)
+    assert "changed" in secrets.integration_secrets([{**i, "hosts": ["evil.example"]}])[1][0]
+    assert secrets.integration_secrets([i])[1] == []

@@ -318,12 +318,12 @@ def test_doctor_lists_configs_and_logins(home, monkeypatch, capsys):
     ints = [{"name": n, "hosts": ["h"], "credential": c} for n, c in
             (("have", tok), ("lack", tok), ("oa", {"type": "oauth"}))] + [{"name": "plain", "hosts": []}]
     _stub_build(monkeypatch, ints)
-    monkeypatch.setattr(secrets, "integration_secrets", lambda i: ({"have": "x"}, ["hosts of lack changed since login; run agentbox login lack"]))
+    monkeypatch.setattr(secrets, "integration_secrets", lambda i: ({"have": "x"}, ["hosts of lack changed since login; run agentbox login lack", "integration oa has no login; run agentbox login oa"]))
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "config global:" in out and "(missing)" in out
     assert f"config project: {home / 'agentbox.nix'} (found)" in out
     assert "integration have: login stored" in out
     assert "integration lack: login binding changed (run agentbox login lack)" in out
-    assert "integration oa: oauth" in out
+    assert "integration oa: login missing" in out
     assert "integration plain: no credential" in out

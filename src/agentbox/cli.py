@@ -157,9 +157,7 @@ def _doctor() -> int:
         c, n = i.get("credential"), i["name"]
         if not c:
             print(f"integration {n}: no credential")
-        elif c["type"] == "oauth":
-            print(f"integration {n}: oauth")
-        elif n in stored:
+        elif n in stored or (c["type"] == "oauth" and not any(n in w.split() for w in warn)):
             print(f"integration {n}: login stored")
         elif any(w.startswith(f"hosts of {n} ") for w in warn):
             print(f"integration {n}: login binding changed (run agentbox login {n})")
