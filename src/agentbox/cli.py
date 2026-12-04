@@ -90,9 +90,16 @@ def _login(provider: str, project: str = ".") -> int:
                         f"integrations: {', '.join(sorted(i['name'] for i in found)) or 'none'}")
         if not i.get("credential"):
             return _err(f"integration {provider} has no credential")
-        if i["credential"]["type"] != "token":
-            return _err("OAuth login comes in Task 10")
         _show_binding(i, (b.project or {}).get("integrations", {}), project)
+        if i["credential"]["type"] == "oauth":
+            from . import oauth
+            if not i.get("resource"):
+                return _err(f"integration {provider} has no mcp.url to log in to")
+            try:
+                secrets.store_oauth(i, oauth.login(provider, i["resource"]))
+            except (oauth.OAuthError, ValueError) as e:
+                return _err(str(e))
+            return 0
         provider, i_ = i["name"], i
     value = getpass.getpass(f"{provider} credential: ") if sys.stdin.isatty() else sys.stdin.read()
     try:

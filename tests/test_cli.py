@@ -85,11 +85,14 @@ def test_login_unknown_name_lists_integrations(home, monkeypatch, capsys):
     assert "ado" in capsys.readouterr().err
 
 
-def test_login_oauth_not_yet(home, monkeypatch, capsys):
-    _stub_build(monkeypatch, [{**ADO, "credential": {"type": "oauth", "header": "authorization", "scheme": "bearer"}}])
-    monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
-    assert cli.main(["login", "ado", str(home)]) != 0
-    assert "Task 10" in capsys.readouterr().err
+def test_login_oauth_stores_bound_record(home, monkeypatch):
+    i = {**ADO, "resource": "https://mcp.example/mcp", "credential": {"type": "oauth", "header": "authorization", "scheme": "bearer"}}
+    _stub_build(monkeypatch, [i])
+    rec = {"token_endpoint": "https://a/t", "client_id": "c", "refresh_token": "R", "access_token": "A", "expires_at": 1.0}
+    monkeypatch.setattr("agentbox.oauth.login", lambda name, url, **k: rec if url == i["resource"] else None)
+    assert cli.main(["login", "ado", str(home)]) == 0
+    from agentbox import secrets
+    assert secrets.read_oauth(i) == rec
 
 
 def test_login_shows_binding_and_prompts_with_name(home, monkeypatch, capsys):

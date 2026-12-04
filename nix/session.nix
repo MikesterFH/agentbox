@@ -40,7 +40,7 @@ let
         header = lib.toLower (i.credential.header or "authorization");
         scheme = i.credential.scheme or null;
       } else null;
-    }) integrations;
+    } // lib.optionalAttrs ((i.credential.type or null) == "oauth" && i.mcp ? url) { resource = i.mcp.url; }) integrations;
   };
 
   # The MCP server of an integration in a neutral shape; oauth gets the

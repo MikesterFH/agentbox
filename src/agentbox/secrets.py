@@ -54,6 +54,31 @@ def store_integration(i: dict, value: str) -> None:
     _write(i["name"], json.dumps({"value": value.strip(), "binding": binding}))
 
 
+OAUTH_KEYS = ("token_endpoint", "client_id", "refresh_token", "access_token", "expires_at")
+
+
+def store_oauth(i: dict, rec: dict) -> None:
+    """The OAuth record, bound like a token; a rotated record is stored through here too."""
+    if i["name"] in PROVIDERS:
+        raise ValueError(f"bad integration name {i['name']!r}")
+    binding = _binding(i)
+    if any(k not in rec for k in OAUTH_KEYS):
+        raise ValueError("incomplete oauth record")
+    _write(i["name"], json.dumps({"oauth": {k: rec[k] for k in OAUTH_KEYS}, "binding": binding}))
+
+
+def read_oauth(i: dict) -> dict | None:
+    """The OAuth record if its stored binding still matches the integration, else None."""
+    try:
+        rec = json.loads((config_dir() / "secrets" / i["name"]).read_text())
+        o = rec["oauth"]
+        if rec["binding"] == _binding(i) and all(k in o for k in OAUTH_KEYS):
+            return o
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def integration_secrets(integrations: list[dict]) -> tuple[dict[str, str], list[str]]:
     """Tokens whose stored binding still matches the integration, plus a warning for each that does not."""
     got, warn = {}, []
@@ -61,6 +86,10 @@ def integration_secrets(integrations: list[dict]) -> tuple[dict[str, str], list[
         if not i.get("credential"):
             continue
         n = i["name"]
+        if i["credential"]["type"] == "oauth":  # the proxy refreshes these on use
+            if read_oauth(i) is None:
+                warn.append(f"hosts of {n} changed or no login since; run agentbox login {n}")
+            continue
         try:
             rec = json.loads((config_dir() / "secrets" / n).read_text())
         except (OSError, ValueError):

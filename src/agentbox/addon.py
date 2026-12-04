@@ -1,11 +1,29 @@
 """mitmproxy glue for the policy core. Loaded by mitmdump with `-s`."""
 import json
 import os
+import time
 from pathlib import Path
 
 from mitmproxy import http
 
 from .rules import Request, decide, host_allowed, mint, policy_from_json
+
+
+class OAuthSecrets(dict):
+    """Static secrets plus OAuth access tokens fetched (and refreshed) only when a placeholder is swapped."""
+
+    def __init__(self, static: dict[str, str], oauth_integrations: list[dict]):
+        super().__init__(static)
+        self.oauth = {i["name"]: i for i in oauth_integrations}
+
+    def get(self, name, default=None):
+        if name in self.oauth:
+            from . import oauth
+            try:
+                return oauth.access_token(self.oauth[name], time.time())
+            except Exception:  # fail closed: the request is blocked, and no detail that could hold a token is kept
+                return None
+        return super().get(name, default)
 
 
 class Agentbox:
@@ -78,6 +96,8 @@ def from_env() -> Agentbox:
     from .secrets import integration_secrets, load_all
 
     raw = json.loads(os.environ["AGENTBOX_POLICY"])
-    return Agentbox(policy_from_json(raw), {**load_all(), **integration_secrets(raw.get("integrations", []))[0]},
-                    Path(os.environ["AGENTBOX_LOG"]))
+    ints = raw.get("integrations", [])
+    sec = OAuthSecrets({**load_all(), **integration_secrets(ints)[0]},
+                       [i for i in ints if (i.get("credential") or {}).get("type") == "oauth"])
+    return Agentbox(policy_from_json(raw), sec, Path(os.environ["AGENTBOX_LOG"]))
 
