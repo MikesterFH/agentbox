@@ -105,6 +105,19 @@ def test_policy_env_has_integrations(env, tmp_path):
     assert "integrations" in json.loads(proxy_env(replace(s, build=None), (), "registries")["AGENTBOX_POLICY"])
 
 
+def test_proxy_policy_only_has_integrations_for_this_harness(env, tmp_path):
+    from dataclasses import replace
+
+    from agentbox.session import proxy_env
+    _, s, _ = env
+    cc, other = {**ADO, "name": "cc", "harnesses": ["claude-code"]}, {**ADO, "name": "x", "harnesses": ["copilot"]}
+    b = _build(tmp_path, "claude-code", [], {})
+    (b.out / "policy.json").write_text(json.dumps({"mode": "registries", "hosts": [], "integrations": [cc, other, {**ADO, "name": "sk"}]}))
+    (b.out / "harness" / "claude-code.json").write_text(json.dumps({"args": [], "env": {}, "skipped": ["sk"]}))
+    pol = json.loads(proxy_env(replace(s, build=b), ("anthropic",), "registries")["AGENTBOX_POLICY"])
+    assert [i["name"] for i in pol["integrations"]] == ["cc"]
+
+
 def test_neutralise_removes_home_installs(tmp_path):
     from agentbox.harness import NEUTRALISE
     from agentbox.session import neutralise

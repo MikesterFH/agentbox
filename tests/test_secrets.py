@@ -115,3 +115,17 @@ def test_defaults_normalised_and_type_bound():
     assert secrets.integration_secrets([same])[0] == {"ado": "PAT"}
     oauth = bound(credential={"type": "oauth", "header": "authorization", "scheme": "basic"})
     assert secrets.integration_secrets([oauth])[0] == {}
+
+
+def test_list_record_is_missing(confdir):
+    (confdir / "secrets").mkdir(parents=True)
+    (confdir / "secrets/ado").write_text("[1]")
+    assert secrets.integration_status(ADO) == "missing"
+
+
+def test_oauth_binding_includes_resource(confdir):
+    rec = {"token_endpoint": "https://a/t", "client_id": "c", "refresh_token": "R", "access_token": "A", "expires_at": 9e12}
+    i = bound(credential={"type": "oauth", "header": "authorization"}, resource="https://mcp.example/mcp")
+    secrets.store_oauth(i, rec)
+    assert secrets.integration_status(i, now=0) == "ok"
+    assert secrets.integration_status({**i, "resource": "https://evil.example/mcp"}, now=0) == "changed"

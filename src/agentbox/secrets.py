@@ -42,7 +42,10 @@ def _binding(i: dict) -> dict:
     n = integration_from_json(i)
     c = n.credential
     hosts = sorted([r.host.lower(), sorted(r.methods or ())] for r in n.hosts)
-    return {"hosts": hosts, "type": c.type, "header": c.header, "scheme": c.scheme}
+    b = {"hosts": hosts, "type": c.type, "header": c.header, "scheme": c.scheme}
+    if i.get("resource"):  # oauth: a changed mcp.url must not receive the old login
+        b["resource"] = i["resource"]
+    return b
 
 
 def store_integration(i: dict, value: str) -> None:
@@ -85,8 +88,9 @@ def integration_status(i: dict, now: float | None = None) -> str:
     n = i["name"]
     try:
         rec = json.loads((config_dir() / "secrets" / n).read_text())
-        assert isinstance(rec, dict)
-    except (OSError, ValueError, AssertionError):
+    except (OSError, ValueError):
+        return "missing"
+    if not isinstance(rec, dict):
         return "missing"
     if i["credential"]["type"] == "oauth":
         if "oauth" not in rec:

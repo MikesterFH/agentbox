@@ -28,7 +28,9 @@ let
   orStr = c: f: p: v: if isString v then [ ] else c f p v;
 
   host = orStr (record [ "host" ] { host = str; methods = enum [ "read" "any" ]; });
-  github = record [ "github" "rev" "hash" ] { github = str; rev = str; hash = str; };
+  github = f: p: v:
+    record [ "github" "rev" "hash" ] { github = str; rev = str; hash = str; } f p v
+    ++ optional (isString (v.github or null) && match "[^/]+/[^/]+" v.github == null) "${f}: ${at p "github"} must be owner/repo";
 
   integration = global: name: f: p: v:
     let mcp = v.mcp or { }; in
@@ -53,6 +55,7 @@ let
   });
 in
 {
+  inherit harnesses reserved;
   placeholder = name: "agentbox-${name}-placeholder";
 
   checkProject = config false "agentbox.nix" "";

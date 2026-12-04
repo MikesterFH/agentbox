@@ -46,16 +46,28 @@ def global_config_path() -> Path:
 
 
 def eval_project(project: Path) -> dict | None:
-    f = project / PROJECT_FILE
-    try:  # O_NOFOLLOW + fstat on the opened fd: no gap between check and read
-        fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    except OSError as e:
-        raise ConfigError(f"{PROJECT_FILE} must be a regular file, not a symlink ({e.strerror})")
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise ConfigError(f"{PROJECT_FILE} must be a regular file")
+    return eval_nearest(project)[1]
+
+
+def eval_nearest(project: Path) -> tuple[Path | None, dict | None]:
+    """The nearest agentbox.nix in `project` or its ancestors (a strict tree stays strict in its
+    subdirectories), and its evaluation."""
+    for d in (project, *project.parents):
+        f = d / PROJECT_FILE
+        try:  # O_NOFOLLOW + fstat on the opened fd: no gap between check and read
+            fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            raise ConfigError(f"{f} must be a regular file, not a symlink ({e.strerror})")
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ConfigError(f"{f} must be a regular file")
+        return f, _eval_fd(fd)
+    return None, None
+
+
+def _eval_fd(fd: int) -> dict:
     with os.fdopen(fd, "rb") as src:
         # Only a private copy of the file is visible to the restricted evaluation.
         with tempfile.TemporaryDirectory(prefix="agentbox-cfg-") as d:
@@ -82,6 +94,7 @@ class Build:
     out: Path
     vm: Path | None
     project: dict | None
+    project_file: Path | None = None  # the agentbox.nix `project` came from (maybe an ancestor's)
 
     @property
     def policy(self) -> dict:
@@ -89,6 +102,12 @@ class Build:
 
     def harness(self, name: str) -> dict:
         return json.loads((self.out / "harness" / f"{name}.json").read_text())
+
+    def active(self, harness: str) -> list[dict]:
+        """The integrations this harness uses: enabled for it and not skipped by its build."""
+        skipped = self.harness(harness)["skipped"]
+        return [i for i in self.policy["integrations"]
+                if i["name"] not in skipped and harness in i.get("harnesses", [harness])]
 
 
 def _system() -> str:
@@ -107,10 +126,10 @@ def _nix_build(attr: str, args: list[str], root: Path | None) -> Path:
 
 def build(project: Path, backend: str, default_mode: str, root: Path | None = None) -> Build:
     """`root`: where the out-links go, so the last build stays a GC root (None: unrooted)."""
-    cfg = eval_project(project)
+    pf, cfg = eval_nearest(project)
     seam = os.environ.get("AGENTBOX_SESSION_BUILD")
     if seam:
-        return Build(Path(seam), None, cfg)
+        return Build(Path(seam), None, cfg, pf)
     g = global_config_path()
     args = ["--arg", "nixpkgs", os.environ["AGENTBOX_NIXPKGS"], "--argstr", "system", _system(),
             "--arg", "globalConfig", str(g.resolve()) if g.is_file() else "null",
@@ -119,8 +138,5 @@ def build(project: Path, backend: str, default_mode: str, root: Path | None = No
         root.mkdir(parents=True, exist_ok=True)
     out = _nix_build("env", args, root)
     vm = _nix_build("vm", [*args, "--arg", "microvm", os.environ["AGENTBOX_MICROVM"]], root) if backend == "microvm" else None
-    return Build(out, vm, cfg)
+    return Build(out, vm, cfg, pf)
 
-
-def integration_names(b: Build) -> list[str]:
-    return sorted(i["name"] for i in b.policy["integrations"])

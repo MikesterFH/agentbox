@@ -6,7 +6,7 @@ from pathlib import Path
 
 from mitmproxy import http
 
-from .rules import Request, decide, host_allowed, mint, policy_from_json
+from .rules import Policy, Request, decide, host_allowed, mint, policy_from_json
 
 
 class OAuthSecrets(dict):

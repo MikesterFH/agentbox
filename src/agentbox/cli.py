@@ -67,12 +67,13 @@ def _err(msg: str) -> int:
     return 2
 
 
-def _show_binding(i: dict, project_integrations: dict, project: str) -> None:
+def _show_binding(i: dict, project_integrations: dict, project_file: Path | None) -> None:
     c = i["credential"]
-    src = f"{Path(project) / 'agentbox.nix'} (project file)" if i["name"] in project_integrations else "the global config"
-    hosts = ", ".join(h if isinstance(h, str) else f"{h['host']} ({h.get('methods', 'read')})" for h in i["hosts"])
+    src = f"{project_file} (project file)" if i["name"] in project_integrations else "the global config"
+    hosts = ", ".join(f"{h['host']} ({h['methods']})" for h in i["hosts"])
+    scheme = f", scheme {c['scheme']}" if c.get("scheme") else ""
     print(f"agentbox: the {i['name']} token will be sent only to: {hosts}\n"
-          f"  header {c.get('header', 'authorization')}, scheme {c.get('scheme')}; defined in {src}", file=sys.stderr)
+          f"  header {c['header']}{scheme}; defined in {src}", file=sys.stderr)
 
 
 def _login(provider: str, project: str = ".") -> int:
@@ -90,7 +91,7 @@ def _login(provider: str, project: str = ".") -> int:
                         f"integrations: {', '.join(sorted(i['name'] for i in found)) or 'none'}")
         if not i.get("credential"):
             return _err(f"integration {provider} has no credential")
-        _show_binding(i, (b.project or {}).get("integrations", {}), project)
+        _show_binding(i, (b.project or {}).get("integrations", {}), b.project_file)
         if i["credential"]["type"] == "oauth":
             from . import oauth
             if not i.get("resource"):
@@ -208,22 +209,17 @@ def _start(args, cmd) -> int:
     except config_eval.ConfigError as e:
         return _err(str(e))
     s = replace(s, build=b, mode=args.mode or b.policy["mode"])
-    if s.backend == "seatbelt" and s.mode == "strict":
-        return _err("strict mode is not supported by the seatbelt backend yet")
     proj = b.project or {}
     if proj:
         net = proj.get("network", {})
         hosts = [h if isinstance(h, str) else h["host"] for h in net.get("hosts", [])]
-        print(f"agentbox: loaded {s.project / 'agentbox.nix'}: integrations "
+        print(f"agentbox: loaded {b.project_file}: integrations "
               f"{', '.join(proj.get('integrations', {})) or 'none'}; hosts {', '.join(hosts) or 'none'}"
               + (f"; mode {net['mode']}" if "mode" in net else ""), file=sys.stderr)
     skipped = set(b.harness(s.harness.name)["skipped"])
     for i in sorted(skipped):
         print(f"agentbox: integration {i} has no plugin support in {s.harness.name}; skipped", file=sys.stderr)
-    pi = proj.get("integrations", {})
-    active = [i for i in b.policy["integrations"] if i["name"] not in skipped
-              and s.harness.name in (pi.get(i["name"], {}).get("harnesses") or [s.harness.name])]
-    for w in secrets.integration_secrets(active)[1]:
+    for w in secrets.integration_secrets(b.active(s.harness.name))[1]:
         print(f"agentbox: {w}", file=sys.stderr)
     s, providers = activate(s)
     if not providers:
@@ -237,7 +233,7 @@ def _start(args, cmd) -> int:
 def _run_guarded(s, run) -> int:
     from . import guard
     record = s.state_dir.parent / "agentbox.nix.last"
-    nix = s.project / "agentbox.nix"
+    nix = (s.build and s.build.project_file) or s.project / "agentbox.nix"  # the file the session was built from
     now = guard.snapshot(nix)
     diff = guard.last_run_diff(record, now)
     if diff:
@@ -301,7 +297,10 @@ def _launch(s, cmd, providers) -> int:
                            providers=providers)
     if s.backend == "seatbelt":
         from .backends import seatbelt
-        return run_session(s, cmd, seatbelt.launch, providers=providers)
+        try:
+            return run_session(s, cmd, seatbelt.launch, providers=providers)
+        except seatbelt.SeatbeltError as e:
+            return _err(str(e))
     from .backends import microvm
     try:
         microvm.microvm_cmd(s, Path("/nonexistent"))  # fail before the proxy starts

@@ -170,7 +170,7 @@ def proxy_env(session: Session, providers: tuple[str, ...], mode: str) -> dict[s
             "AGENTBOX_POLICY": json.dumps({"providers": providers, "mode": mode, "litellm_host":
                                            urlsplit(session.litellm["url"]).hostname if session.litellm else None,
                                            "hosts": built.get("hosts", []),
-                                           "integrations": built.get("integrations", [])}),
+                                           "integrations": session.build.active(session.harness.name) if session.build else []}),
             "AGENTBOX_LOG": str(session.state_dir.parent / "proxy.log")}
 
 

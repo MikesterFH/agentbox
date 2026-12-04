@@ -117,9 +117,12 @@ integration's hosts, with that header and method rules.
 
 The sandbox cannot change `agentbox.nix` or a harness's project-scope config
 (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
-`.github/mcp.json`, `opencode.json`, `.pi/mcp.json`). On Linux an existing one
-is mounted read-only, so the write fails and nothing is kept; a file the
-session creates is removed afterwards and kept as `<name>.rejected`. A
+`.github/mcp.json`, `opencode.json`, `.pi/mcp.json`). With bwrap an existing
+one is mounted read-only, so the write fails. The microvm guest runs as root
+and seatbelt cannot protect a file that does not exist yet, so there (and for
+a file the session creates) the backstop applies: after the session agentbox
+restores the file, or removes the new one, and keeps the sandbox's version as
+`<name>.rejected`. A
 committed symlink is left alone (only the link is guarded). If a restore ever
 fails, agentbox writes a `restore-failed` marker in the project's state
 directory and refuses to start until you have checked the listed files and

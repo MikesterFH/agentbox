@@ -18,6 +18,7 @@ let
           hosts = [ "mcp.wix.com" ];
           credential.type = "oauth";
         };
+        integrations.both = { plugin = pkgs.hello; mcp.command = "x"; harnesses = [ "opencode" ]; };
         integrations.skills = { plugin = pkgs.hello; harnesses = [ "claude-code" "opencode" ]; };
       }
     '';
@@ -34,6 +35,7 @@ assert lib.checkProject { integrations.w.credential.type = "oauth"; } != [ ];
 assert lib.checkProject { integrations.x.foo = 1; } == [ "agentbox.nix: unknown key integrations.x.foo" ];
 assert lib.checkProject { integrations.p.plugin = ./.; } != [ ];
 assert lib.checkProject { integrations.p.plugin = { github = "o/r"; rev = "v1"; hash = "sha256-x"; }; } == [ ];
+assert lib.checkProject { integrations.p.plugin = { github = "not-a-repo"; rev = "v1"; hash = "sha256-x"; }; } != [ ];
 assert lib.checkProject { network.hosts = [ { host = "a"; methods = "all"; } ]; } != [ ];
 assert lib.checkProject { network.mode = "open"; } != [ ];
 assert lib.checkGlobal { packages = [ pkgs.cmake ]; } == [ ];
@@ -52,6 +54,9 @@ pkgs.runCommand "config-lib" { nativeBuildInputs = [ pkgs.jq ]; } ''
   jq -e '.integrations[] | select(.name == "ado") | .hosts == [{"host":"dev.azure.com","methods":"any"}]
     and .credential == {"type":"token","header":"authorization","scheme":"basic"}' $env/policy.json
   jq -e '.integrations[] | select(.name == "wix") | .credential.type == "oauth"' $env/policy.json
+
+  jq -e '(.integrations[] | select(.name == "skills") | .harnesses) == ["claude-code","opencode"]
+    and (.integrations[] | select(.name == "ado") | .harnesses) == ["claude-code","copilot","opencode","pi"]' $env/policy.json
 
   claude=$env/harness/claude-code.json
   jq -e '.args[0] == "--strict-mcp-config" and .args[1] == "--mcp-config" and (.args | index("--plugin-dir")) and .skipped == []' $claude

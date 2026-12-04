@@ -1,8 +1,10 @@
 import io
+from pathlib import Path
 
 import pytest
 
 from agentbox import cli
+from agentbox.config_eval import Build
 
 
 @pytest.fixture(autouse=True)
@@ -61,13 +63,15 @@ def _stub_build(monkeypatch, integrations, project=True, skipped=()):
     class B:
         policy = {"integrations": integrations, "mode": "registries"}
         project = proj
+        project_file = Path("/x/agentbox.nix") if project else None
+        active = Build.active
 
         def harness(self, name):
             return {"args": [], "env": {}, "skipped": skipped}
     monkeypatch.setattr("agentbox.config_eval.build", lambda *a, **k: B())
 
 
-ADO = {"name": "ado", "hosts": ["dev.azure.com"], "credential": {"type": "token", "header": "authorization", "scheme": "basic"}}
+ADO = {"name": "ado", "hosts": [{"host": "dev.azure.com", "methods": "read"}], "credential": {"type": "token", "header": "authorization", "scheme": "basic"}}
 
 
 def test_login_integration_from_project(home, monkeypatch):
@@ -104,7 +108,8 @@ def test_login_shows_binding_and_prompts_with_name(home, monkeypatch, capsys):
     monkeypatch.setattr("getpass.getpass", lambda p: prompts.append(p) or "PAT")
     assert cli.main(["login", "ado", str(home)]) == 0
     err = capsys.readouterr().err
-    assert "dev.azure.com" in err and "agentbox.nix" in err and "authorization" in err
+    assert "dev.azure.com (read)" in err and "/x/agentbox.nix" in err and "authorization" in err
+    assert "scheme basic" in err and "None" not in err
     assert prompts == ["ado credential: "]
 
 
@@ -146,11 +151,12 @@ def test_warnings_only_for_enabled_integrations_and_project_summary(home, monkey
     assert "api.nuget.org" in err and "mode strict" in err
 
 
-def _guarded(tmp_path):
+def _guarded(tmp_path, project_file=None):
     from types import SimpleNamespace
     proj = tmp_path / "proj"; proj.mkdir()
     state = tmp_path / "st/proj/home"; state.mkdir(parents=True)
-    return SimpleNamespace(project=proj, state_dir=state), state.parent / "restore-failed"
+    build = SimpleNamespace(project_file=project_file) if project_file else None
+    return SimpleNamespace(project=proj, state_dir=state, build=build), state.parent / "restore-failed"
 
 
 def test_guard_warns_and_restores_even_when_run_raises(tmp_path, capsys):
@@ -330,3 +336,54 @@ def test_doctor_lists_configs_and_logins(home, monkeypatch, capsys):
     assert "integration lack: login binding changed (run agentbox login lack)" in out
     assert "integration oa: login missing" in out and "integration login: login stored" in out
     assert "integration plain: no credential" in out
+
+
+def test_login_binding_without_scheme_omits_it(home, monkeypatch, capsys):
+    i = {**ADO, "credential": {"type": "token", "header": "x-api-key", "scheme": None}}
+    _stub_build(monkeypatch, [i])
+    monkeypatch.setattr("sys.stdin", io.StringIO("K\n"))
+    assert cli.main(["login", "ado", str(home)]) == 0
+    err = capsys.readouterr().err
+    assert "header x-api-key" in err and "scheme" not in err
+
+
+def test_global_integration_for_another_harness_gets_no_warning(home, monkeypatch, capsys):
+    from agentbox import secrets
+    secrets.store("anthropic", "sk-ant-oat01-REAL")
+    _stub_build(monkeypatch, [{**ADO, "harnesses": ["copilot"]}], project=False)
+    (home / "p").mkdir()
+    monkeypatch.setattr("agentbox.session.run_session", lambda *a, **k: 0)
+    assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) == 0
+    assert "integration ado" not in capsys.readouterr().err
+
+
+def test_start_line_names_the_file_used(home, monkeypatch, capsys):
+    from agentbox import secrets
+    secrets.store("anthropic", "sk-ant-oat01-REAL")
+    _stub_build(monkeypatch, [ADO])
+    (home / "p").mkdir()
+    monkeypatch.setattr("agentbox.session.run_session", lambda *a, **k: 0)
+    assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) == 0
+    assert "loaded /x/agentbox.nix:" in capsys.readouterr().err
+
+
+def test_guard_tracks_the_file_actually_used(tmp_path, capsys):
+    up = tmp_path / "up.nix"
+    up.write_text("old\n")
+    s, _ = _guarded(tmp_path, up)
+    cli._run_guarded(s, lambda: 0)
+    up.write_text("new\n")
+    cli._run_guarded(s, lambda: 0)
+    err = capsys.readouterr().err
+    assert "-old" in err and "+new" in err and not (s.project / "agentbox.nix").exists()
+
+
+def test_seatbelt_strict_is_refused_by_launch(home, monkeypatch, capsys):
+    from agentbox import secrets
+    secrets.store("anthropic", "sk-ant-oat01-REAL")
+    monkeypatch.setattr(cli, "HOST", "darwin")
+    _stub_build(monkeypatch, [])
+    (home / "p").mkdir()
+    monkeypatch.setattr("agentbox.session.run_session", lambda s, cmd, launch, **k: launch(s, None, None, cmd))
+    assert cli.main(["run", "--backend", "seatbelt", "--mode", "strict", str(home / "p")]) == 2
+    assert "strict mode is not supported by the seatbelt" in capsys.readouterr().err

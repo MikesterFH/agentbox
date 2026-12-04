@@ -72,3 +72,8 @@ def test_from_env_loads_integration_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTBOX_POLICY", json.dumps({"providers": [], "mode": "registries", "integrations": [ado]}))
     monkeypatch.setenv("AGENTBOX_LOG", str(tmp_path / "log"))
     assert addon.from_env().secrets["ado"] == "PAT"
+
+
+def test_annotations_resolve():
+    import typing
+    assert typing.get_type_hints(Agentbox.__init__)["policy"] is Policy

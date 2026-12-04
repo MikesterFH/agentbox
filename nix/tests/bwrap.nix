@@ -80,7 +80,10 @@ pkgs.testers.nixosTest {
     doc = alice("agentbox doctor")
     assert "backend bwrap: available" in doc, doc
     assert alice(f"{ab('customer')} shell customer -- {reg}").strip().endswith("403:000")
-    assert alice(f"{ab('customer')} shell customer/frontend -- {reg}").strip().endswith("403:000")  # subdir of a project: no agentbox.nix of its own, session is the caller's
+    assert alice(f"{ab('customer')} shell customer/frontend -- {reg}").strip().endswith("403:000")  # subdir of a project: strict through the ancestor's agentbox.nix
+    # The session build is the seam's (no nix daemon here), so also check the CLI loaded the ancestor's file for real.
+    out = alice(f"{ab('customer')} shell customer/frontend -- true 2>&1")
+    assert "loaded /home/alice/customer/agentbox.nix: integrations none; hosts none; mode strict" in out, out
     assert alice(f"{ab('base')} shell proj -- {reg}").strip().endswith(":200")
     machine.fail("su - alice -c 'agentbox shell --harness pi proj -- true'")  # pi not enabled
 

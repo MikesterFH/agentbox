@@ -35,6 +35,7 @@ let
     integrations = map (i: {
       inherit (i) name;
       hosts = map hostEntry (i.hosts or [ ]);
+      harnesses = i.harnesses or cl.harnesses;
       credential = if i ? credential then {
         inherit (i.credential) type;
         header = lib.toLower (i.credential.header or "authorization");
@@ -116,7 +117,7 @@ let
       withPlugin = lib.filter (i: i ? plugin) used;
     in
     h.render servers (lib.optionals h.plugins (map (i: pluginSrc i.plugin) withPlugin))
-    // { skipped = lib.optionals (!h.plugins) (map (i: i.name) withPlugin); };
+    // { skipped = lib.optionals (!h.plugins) (map (i: i.name) (lib.filter (i: !(i ? mcp)) withPlugin)); };
 
   env = pkgs.runCommand "agentbox-session" { } ''
     mkdir -p $out/harness
