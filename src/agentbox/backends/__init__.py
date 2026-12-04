@@ -2,6 +2,7 @@
 import os
 
 from ..config import Session
+from ..harness import runtime_env
 
 
 def sandbox_env(session: Session, home: str = "/home/agent", ca: str = "/run/agentbox/ca.pem",
@@ -14,5 +15,5 @@ def sandbox_env(session: Session, home: str = "/home/agent", ca: str = "/run/age
         "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "http_proxy": proxy,
         "NODE_USE_ENV_PROXY": "1",
         "NODE_EXTRA_CA_CERTS": ca, "SSL_CERT_FILE": ca,
-        **session.harness.env,
+        **session.harness.env, **runtime_env(session),
     }

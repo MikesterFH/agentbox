@@ -43,6 +43,7 @@ def test_login_stores_from_stdin(home, monkeypatch):
 
 def test_run_without_login_says_which(home, monkeypatch, capsys):
     monkeypatch.setattr(cli, "kvm_available", lambda: True)
+    _stub_build(monkeypatch, [])
     (home / "p").mkdir()
     assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) != 0
     assert "agentbox login anthropic" in capsys.readouterr().err
@@ -54,12 +55,15 @@ def test_doctor(home, capsys):
     assert "bwrap" in out and "anthropic" in out
 
 
-def _stub_build(monkeypatch, integrations, project=True):
+def _stub_build(monkeypatch, integrations, project=True, skipped=()):
     proj = {"integrations": {i["name"]: {} for i in integrations}} if project else None
 
     class B:
-        policy = {"integrations": integrations}
+        policy = {"integrations": integrations, "mode": "registries"}
         project = proj
+
+        def harness(self, name):
+            return {"args": [], "env": {}, "skipped": skipped}
     monkeypatch.setattr("agentbox.config_eval.build", lambda *a, **k: B())
 
 
@@ -104,3 +108,17 @@ def test_login_global_integration_says_global(home, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO("PAT\n"))
     assert cli.main(["login", "ado", str(home)]) == 0
     assert "global config" in capsys.readouterr().err
+
+
+def test_missing_login_warns_and_starts(home, monkeypatch, capsys):
+    from agentbox import secrets
+    secrets.store("anthropic", "sk-ant-oat01-REAL")
+    _stub_build(monkeypatch, [ADO], skipped=["wix"])
+    (home / "p").mkdir()
+    started = []
+    monkeypatch.setattr("agentbox.session.run_session", lambda s, cmd, launch, **k: started.append((s, cmd)) or 0)
+    assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) == 0
+    err = capsys.readouterr().err
+    assert "integration ado has no login; run agentbox login ado" in err
+    assert "integration ado from" in err and "wix" in err and "skipped" in err
+    assert started and started[0][0].build is not None and started[0][0].mode == "registries"

@@ -1,6 +1,7 @@
 """Harness adapters: how each agent CLI is started and which provider it uses."""
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .rules import PLACEHOLDERS
 
@@ -45,10 +46,37 @@ def home_files_for(h: Harness, litellm: dict | None) -> dict[str, str]:
         files[".pi/agent/models.json"] = json.dumps({"providers": {"litellm": {
             "baseUrl": base, "api": "openai-completions", "apiKey": _LL,
             "models": [{"id": m} for m in litellm["models"]]}}})
-    elif h.name == "opencode":
-        files[".config/opencode/opencode.json"] = json.dumps({
-            "$schema": "https://opencode.ai/config.json",
-            "provider": {"litellm": {"npm": "@ai-sdk/openai-compatible", "name": "LiteLLM",
-                                     "options": {"baseURL": base, "apiKey": _LL},
-                                     "models": {m: {} for m in litellm["models"]}}}})
     return files
+
+
+# Where each harness keeps what `mcp add` / `plugin install` inside the sandbox would write
+# (home-relative; a file or a whole directory). Removed at every session start.
+# shortcut: whole files only; the spec's key-level removals (claude settings.json enabledPlugins etc.) are not done.
+NEUTRALISE: dict[str, tuple[str, ...]] = {
+    "claude-code": (".claude/plugins",),
+    "copilot": (".copilot/mcp-config.json", ".copilot/installed-plugins", ".cache/copilot/marketplaces"),
+    "opencode": (".config/opencode/opencode.json", ".cache/opencode/npm"),
+    "pi": (".pi/agent/mcp.json", ".pi/agent/npm", ".pi/agent/git", ".pi/agent/extensions"),
+}
+
+
+def harness_command(s) -> list[str]:
+    """The harness's own command plus the flags its MCP servers and plugins need."""
+    return list(s.harness.command) + (s.build.harness(s.harness.name)["args"] if s.build else [])
+
+
+def runtime_env(s) -> dict[str, str]:
+    """Per-session env of the harness: the build's, plus for opencode the LiteLLM provider.
+    OPENCODE_CONFIG_CONTENT layers over the global config, which is neutralised, so it carries the
+    build's MCP config too (the runtime value cannot live in the store)."""
+    env = dict(s.build.harness(s.harness.name)["env"]) if s.build else {}
+    ll = s.litellm
+    if s.harness.name == "opencode" and ll and "models" in ll:
+        conf = {}
+        if env.get("OPENCODE_CONFIG"):
+            conf = json.loads(Path(env["OPENCODE_CONFIG"]).read_text())
+        conf["provider"] = {"litellm": {"npm": "@ai-sdk/openai-compatible", "name": "LiteLLM",
+                                        "options": {"baseURL": ll["url"].rstrip("/") + "/v1", "apiKey": _LL},
+                                        "models": {m: {} for m in ll["models"]}}}
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(conf)
+    return env

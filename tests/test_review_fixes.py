@@ -80,14 +80,7 @@ def test_home_files_do_not_follow_symlinks(tmp_path, monkeypatch):
     assert not any(outside.rglob("x"))
 
 
-# 5 overrides apply to subdirectories; secrets dir can never be the project
-def test_override_applies_to_subdirectory(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    acme = tmp_path / "acme"; (acme / "frontend").mkdir(parents=True)
-    cfgp = tmp_path / "c.json"; cfgp.write_text(json.dumps({"projects": {str(acme): {"mode": "strict"}}}))
-    assert resolve(load_config(cfgp), acme / "frontend", None, None, None).mode == "strict"
-
-
+# 5 secrets dir can never be the project
 def test_project_containing_agentbox_config_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / ".config/agentbox"))

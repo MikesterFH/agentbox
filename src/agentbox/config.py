@@ -2,8 +2,9 @@
 import hashlib
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .harness import HARNESSES, Harness
 
@@ -17,7 +18,6 @@ class HostConfig:
     default_harness: str = "claude-code"
     default_backend: str = "microvm"
     default_mode: str = "registries"
-    projects: dict[str, dict] = field(default_factory=dict)
     litellm: dict | None = None  # {"url", "caFile"?}
     home_seed: Path | None = None  # host dir copied into every sandbox home at start
 
@@ -32,6 +32,7 @@ class Session:
     # Host LiteLLM config; after cli.activate also its "models", or None when not usable.
     litellm: dict | None = None
     home_seed: Path | None = None
+    build: Any = None  # config_eval.Build: tools, harness args/env and policy for this session
 
 
 def default_config_path() -> Path:
@@ -48,7 +49,6 @@ def load_config(path: Path) -> HostConfig:
         default_harness=d.get("defaultHarness", base.default_harness),
         default_backend=d.get("defaultBackend", base.default_backend),
         default_mode=d.get("defaultMode", base.default_mode),
-        projects={str(Path(k).resolve()): v for k, v in d.get("projects", {}).items()},
         litellm=_litellm(d.get("litellm")),
         home_seed=Path(d["homeSeed"]) if d.get("homeSeed") else None,
     )
@@ -73,13 +73,11 @@ def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | 
     for private in (config_dir(), Path.home() / ".local/state/agentbox"):
         if private.resolve().is_relative_to(project):
             raise ValueError(f"{project} contains {private}, which must never be mounted into a sandbox")
-    # The closest configured ancestor applies: a strict customer tree stays strict in its subdirectories.
-    over = next((cfg.projects[str(p)] for p in (project, *project.parents) if str(p) in cfg.projects), {})
-    h = _pick("harness", harness or over.get("harness") or cfg.default_harness, tuple(HARNESSES))
+    h = _pick("harness", harness or cfg.default_harness, tuple(HARNESSES))
     if h not in cfg.harnesses:
         raise ValueError(f"harness {h!r} is not enabled on this host; enabled: {', '.join(cfg.harnesses)}")
     b = _pick("backend", backend or cfg.default_backend, BACKENDS)
-    m = _pick("mode", mode or over.get("mode") or cfg.default_mode, MODES)
+    m = _pick("mode", mode or cfg.default_mode, MODES)
     key = hashlib.sha256(str(project).encode()).hexdigest()[:16]
     state = Path.home() / ".local/state/agentbox" / key / h
     return Session(project, HARNESSES[h], b, m, state, cfg.litellm if "litellm" in HARNESSES[h].providers else None,

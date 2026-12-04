@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from ..config import Session
+from ..harness import harness_command
 from . import sandbox_env
 from .bwrap import sandbox_path
 
@@ -68,7 +69,7 @@ def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str],
     """argv and the complete (cleared) environment for one sandboxed command."""
     home, project, state = Path.home().resolve(), session.project.resolve(), session.state_dir.resolve()
     ca = Path(ca_cert).resolve()
-    env = {"PATH": sandbox_path(), "TMPDIR": str(state / ".tmp"),
+    env = {"PATH": sandbox_path(session), "TMPDIR": str(state / ".tmp"),
            **sandbox_env(session, home=str(state), ca=str(ca), port=port)}
     return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port, local_ports), *cmd], env
 
@@ -87,7 +88,7 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
     try:
         _wait_for(lambda: _listening(port), bridge, f"socat on port {port}")
         local = ()
-        if session.harness.name == "opencode" and cmd == list(session.harness.command):
+        if session.harness.name == "opencode" and cmd == harness_command(session):
             local = (_free_port(),)
             cmd = opencode_cmd(local[0])
         argv, env = seatbelt_argv(session, ca_cert, port, cmd, local)

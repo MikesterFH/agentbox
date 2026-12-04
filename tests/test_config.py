@@ -28,23 +28,15 @@ def test_defaults_without_config(home):
     assert (s.harness.name, s.backend, s.mode) == ("claude-code", "microvm", "registries")
 
 
-def test_project_override_found_through_symlink(home):
+def test_stale_projects_key_ignored(home):
+    cfg = load_config(write(home, {"projects": {str(home): {"mode": "strict"}}}))
+    assert resolve(cfg, home, None, None, None).mode == "registries" and not hasattr(cfg, "projects")
+
+
+def test_resolved_project_is_real_path(home):
     real = home / "customer"; real.mkdir()
     link = home / "link"; link.symlink_to(real)
-    cfg = load_config(write(home, {"projects": {str(real): {"mode": "strict"}}}))
-    s = resolve(cfg, link, None, None, None)
-    assert s.mode == "strict" and s.project == real.resolve()
-
-
-def test_dotdot_path_resolves(home):
-    real = home / "customer"; real.mkdir(); (home / "x").mkdir()
-    cfg = load_config(write(home, {"projects": {str(real): {"mode": "strict"}}}))
-    assert resolve(cfg, home / "x" / ".." / "customer", None, None, None).mode == "strict"
-
-
-def test_flag_beats_project_override(home):
-    cfg = load_config(write(home, {"projects": {str(home): {"mode": "strict"}}}))
-    assert resolve(cfg, home, None, None, "registries").mode == "registries"
+    assert resolve(load_config(home / "none"), link, None, None, None).project == real.resolve()
 
 
 @pytest.mark.parametrize("args,allowed", [

@@ -108,8 +108,6 @@ def _doctor() -> int:
     cfg = load_config(default_config_path())
     if cfg.litellm:
         print(f"litellm: {cfg.litellm['url']}")
-    for path, over in sorted(cfg.projects.items()):
-        print(f"project {path}: {', '.join(f'{k}={v}' for k, v in over.items())}")
     return 0
 
 
@@ -135,8 +133,9 @@ def activate(s):
 
 
 def _start(args, cmd) -> int:
+    cfg = load_config(default_config_path())
     try:
-        s = resolve(load_config(default_config_path()), Path(args.dir), args.harness, args.backend, args.mode)
+        s = resolve(cfg, Path(args.dir), args.harness, args.backend, args.mode)
     except ValueError as e:
         return _err(str(e))
     if s.backend in PLATFORM and not HOST.startswith(PLATFORM[s.backend]):
@@ -144,14 +143,30 @@ def _start(args, cmd) -> int:
     if s.backend == "microvm" and not kvm_available():
         return _err(f"backend microvm needs /dev/kvm, which this host lacks; use --backend {weaker()} "
                     "(weaker isolation: a shared kernel)")
+    from dataclasses import replace
+
+    from . import config_eval
+    try:
+        b = config_eval.build(s.project, s.backend, cfg.default_mode)
+    except config_eval.ConfigError as e:
+        return _err(str(e))
+    s = replace(s, build=b, mode=args.mode or b.policy["mode"])
     if s.backend == "seatbelt" and s.mode == "strict":
         return _err("strict mode is not supported by the seatbelt backend yet")
+    for i in (b.project or {}).get("integrations", {}):
+        print(f"agentbox: integration {i} from {s.project / 'agentbox.nix'}", file=sys.stderr)
+    for i in b.harness(s.harness.name)["skipped"]:
+        print(f"agentbox: integration {i} has no plugin support in {s.harness.name}; skipped", file=sys.stderr)
+    _, warnings = secrets.integration_secrets(b.policy["integrations"])
+    for w in warnings:
+        print(f"agentbox: {w}", file=sys.stderr)
     s, providers = activate(s)
     if not providers:
         return _err("no usable provider; run one of: "
                     + ", ".join(f"agentbox login {p}" for p in s.harness.providers))
+    from .harness import harness_command
     from .session import run_session
-    cmd = cmd or list(s.harness.command)
+    cmd = cmd or harness_command(s)
     if s.backend == "bwrap":
         import subprocess
 

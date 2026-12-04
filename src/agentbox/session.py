@@ -3,7 +3,9 @@ import contextlib
 import fcntl
 import json
 import os
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -12,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .config import Session
-from .harness import home_files_for
+from .harness import NEUTRALISE, home_files_for
 from .secrets import config_dir, ensure_ca
 
 
@@ -63,6 +65,31 @@ def write_home_files(state: Path, files: dict[str, str | bytes]) -> None:
             os.close(d)
 
 
+def neutralise(state: Path, paths: tuple[str, ...]) -> None:
+    """Remove what the sandbox may have installed, without following anything it planted:
+    a symlink (anywhere on the way) is unlinked itself, a real directory is removed recursively."""
+    for rel in paths:
+        d = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parts = Path(rel).parts
+            for i, name in enumerate(parts):
+                try:
+                    st = os.stat(name, dir_fd=d, follow_symlinks=False)
+                except FileNotFoundError:
+                    break
+                if i < len(parts) - 1 and stat.S_ISDIR(st.st_mode):
+                    nd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+                    os.close(d)
+                    d = nd
+                elif stat.S_ISDIR(st.st_mode):
+                    shutil.rmtree(name, dir_fd=d)
+                else:  # a file, or a symlink planted anywhere on the way: remove it, never follow it
+                    os.unlink(name, dir_fd=d)
+                    break
+        finally:
+            os.close(d)
+
+
 @contextlib.contextmanager
 def session_lock(session: Session):
     session.state_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -97,10 +124,13 @@ def _listening(port: int) -> bool:
 
 
 def proxy_env(session: Session, providers: tuple[str, ...], mode: str) -> dict[str, str]:
+    built = session.build.policy if session.build else {}
     return {**os.environ,
             "PYTHONPATH": os.pathsep.join(sys.path),
             "AGENTBOX_POLICY": json.dumps({"providers": providers, "mode": mode, "litellm_host":
-                                           urlsplit(session.litellm["url"]).hostname if session.litellm else None}),
+                                           urlsplit(session.litellm["url"]).hostname if session.litellm else None,
+                                           "hosts": built.get("hosts", []),
+                                           "integrations": built.get("integrations", [])}),
             "AGENTBOX_LOG": str(session.state_dir.parent / "proxy.log")}
 
 
@@ -116,6 +146,7 @@ def run_session(session: Session, cmd: list[str], launch,
 
 def _run_locked(session, cmd, launch, providers, mode) -> int:
     session.state_dir.mkdir(parents=True, exist_ok=True)
+    neutralise(session.state_dir, NEUTRALISE[session.harness.name])
     # The harness's own files (placeholder credentials) win over the seed.
     write_home_files(session.state_dir, {**seed_files(session.home_seed),
                                          **home_files_for(session.harness, session.litellm)})
