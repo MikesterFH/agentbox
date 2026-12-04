@@ -40,8 +40,9 @@ programs.agentbox = {
 };
 ```
 
-The module writes `~/.config/agentbox/config.json`. Mode and harness come only
-from there or from flags, never from the project.
+The module writes `~/.config/agentbox/config.json` (host-only settings: enabled
+harnesses, default backend, LiteLLM). Harness and backend come only from there
+or from flags, never from a project file.
 
 ## Use
 
@@ -53,7 +54,10 @@ agentbox run                                           # default harness on the 
 agentbox run --harness copilot ~/dev/client/acme
 agentbox shell -- npm test                             # same isolation, any command
 agentbox prefetch ~/dev/client/acme                    # strict mode: fill the dependency cache
-agentbox doctor
+agentbox init [DIR]                                    # commented agentbox.nix template (--global: the global config)
+agentbox login <integration> [DIR]                     # a project's or the global config's integration
+agentbox build [--backend B] DIR                       # only build the session image (warms the store)
+agentbox doctor                                        # backends, logins, config files, integrations
 ```
 
 Credentials live in `~/.config/agentbox/secrets/` (0600), the proxy CA in
@@ -61,7 +65,71 @@ Credentials live in `~/.config/agentbox/secrets/` (0600), the proxy CA in
 state is in `~/.local/state/agentbox/<project hash>/`, with `proxy.log` (one
 line per request, no query strings).
 
+## Configuration
+
+Two Nix files, always merged: the global `~/.config/agentbox/config.nix`
+(`agentbox init --global`; yours, may use `pkgs.<x>`) and `agentbox.nix` in
+the project root (`agentbox init`). They set `packages` (nixpkgs names),
+`network.mode`, `network.hosts` and `integrations`:
+
+```nix
+{ placeholder, ... }: {
+  packages = [ "cmake" ];
+  network.hosts = [ "api.nuget.org" { host = "internal.example"; methods = "any"; } ];
+  integrations.corp = {
+    mcp.url = "https://mcp.corp.example/mcp";
+    hosts = [ { host = "mcp.corp.example"; methods = "any"; } ];
+    credential.type = "token";                 # then: agentbox login corp
+  };
+}
+```
+
+Merge rules: lists concatenate (packages, hosts), `integrations` merge by name
+(the project wins on a clash), scalars from the project override the global
+ones. Hosts are GET/HEAD only unless `methods = "any"`: a streamable-HTTP MCP
+server needs `methods = "any"` on its host, since its POSTs are blocked
+otherwise. Integrations without `hosts` get no network.
+
+The project file is data only: nixpkgs names, strings, lists, and plugin
+sources pinned as `{ github; rev; hash; }`. A file that yields a derivation,
+a path or a function is rejected before anything is built. A project file may
+loosen the isolation (more hosts, `registries` mode); it is protected instead
+by the sandbox not being able to write it (below), by a start line naming
+what it loaded, and by a diff against the last run when it changed.
+
+### Integrations and logins
+
+An integration is an MCP server (`mcp.url` or `mcp.command`), a pinned plugin,
+or both, with the hosts it may reach and optionally a credential. The sandbox
+only sees `placeholder "<name>"`; the proxy swaps in the real token on that
+integration's hosts. `agentbox login <name>` shows first what the token will
+be bound to (hosts, header, scheme, type) and stores it with that binding; if
+a project later changes the integration's hosts, header, scheme or type, the
+session warns and sends no credential until you log in again. With
+`credential.type = "oauth"`, `agentbox login <name>` opens the browser and the
+host refreshes the token. Cookies from an integration's hosts are dropped.
+
+Accepted risk: the placeholder is not a secret. Anything in the sandbox can
+send it, and the proxy will swap in the real token, but only to that
+integration's hosts, with that header and method rules.
+
+### Protected files
+
+The sandbox cannot change `agentbox.nix` or a harness's project-scope config
+(`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
+`.github/mcp.json`, `opencode.json`, `.pi/mcp.json`). On Linux an existing one
+is mounted read-only, so the write fails and nothing is kept; a file the
+session creates is removed afterwards and kept as `<name>.rejected`. A
+committed symlink is left alone (only the link is guarded). If a restore ever
+fails, agentbox writes a `restore-failed` marker in the project's state
+directory and refuses to start until you have checked the listed files and
+deleted it. On macOS (seatbelt) a process that calls `setsid` can outlive the
+session and write later; the next start warns about protected files changed
+since the last session ended.
+
 ## Modes
+
+Set with `network.mode`, or `--mode`, per run:
 
 - `registries` (default): provider plus GET/HEAD to npm, PyPI, crates.io and
   GitHub downloads.
@@ -101,8 +169,9 @@ without it.
 
 ## Not covered
 
-Native Windows (use WSL), a microVM on macOS, git push from inside (push from
-the host), and a repo-side config file.
+Native Windows (use WSL), a microVM on macOS and git push from inside (push
+from the host). The microVM image is built per configuration (`agentbox build`
+warms it).
 
 ## Development
 

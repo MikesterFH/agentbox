@@ -1,7 +1,7 @@
 # Boots a host with a stub upstream and proves the isolation through the real CLI.
-{ pkgs, agentbox, hostConfig }:
+{ pkgs, nixpkgs, agentbox, hostConfig }:
 let
-  hosts = [ "api.anthropic.com" "api.github.com" "api.individual.githubcopilot.com" "example.com" "registry.npmjs.org" "litellm.corp.example" ];
+  hosts = [ "api.anthropic.com" "api.github.com" "api.individual.githubcopilot.com" "example.com" "registry.npmjs.org" "litellm.corp.example" "mcp.corp.example" ];
   pki = pkgs.runCommand "stub-pki" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir $out && cd $out
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=stub-ca -keyout ca.key -out ca.pem
@@ -13,6 +13,17 @@ let
     harnesses = [ "pi" ]; defaultHarness = "pi"; defaultBackend = "bwrap";
     litellm = { url = "https://litellm.corp.example"; caFile = "${pki}/ca.pem"; };
   });
+  # The VM has no nix daemon to build with: each project config gets its session built here
+  # and handed to the CLI through AGENTBOX_SESSION_BUILD (agentbox.nix is still evaluated for real).
+  session = project: (import ../session.nix {
+    nixpkgs = nixpkgs.outPath;
+    system = pkgs.stdenv.hostPlatform.system;
+    projectJson = builtins.toJSON project;
+  }).env;
+  strict = { network.mode = "strict"; };
+  corp = { integrations.corp = { hosts = [ { host = "mcp.corp.example"; methods = "any"; } ]; credential.type = "token"; }; };
+  asNix = cfg: pkgs.writeText "agentbox.nix" "{ ... }: builtins.fromJSON ${builtins.toJSON (builtins.toJSON cfg)}";
+  sessions = { base = session null; customer = session strict; corp = session corp; };
 in
 pkgs.testers.nixosTest {
   name = "agentbox-bwrap";
@@ -33,9 +44,14 @@ pkgs.testers.nixosTest {
     def alice(cmd):
         return machine.succeed(f"su - alice -c '{cmd}'")
 
+    S = {"base": "${sessions.base}", "customer": "${sessions.customer}", "corp": "${sessions.corp}"}
+
+    def ab(name):  # the prebuilt session for a project config, plus the stub upstream's CA
+        return f"AGENTBOX_SESSION_BUILD={S[name]} AGENTBOX_UPSTREAM_CA=${pki}/ca.pem agentbox"
+
     alice("mkdir -p proj && echo sk-ant-oat01-DUMMYREAL | agentbox login anthropic")
     machine.succeed("cp ${./isolation-checks.sh} /home/alice/proj/checks.sh && chown alice /home/alice/proj/checks.sh")
-    out = alice("AGENTBOX_UPSTREAM_CA=${pki}/ca.pem agentbox shell --backend bwrap proj -- bash checks.sh")
+    out = alice(f"{ab('base')} shell --backend bwrap proj -- bash checks.sh")
     print(out)
     assert "FAIL" not in out, out
     assert out.count("ok ") >= 9, out
@@ -50,33 +66,55 @@ pkgs.testers.nixosTest {
     # registries mode: GET to a registry passes; strict: blocked, and the cache is an offline overlay
     # prints <CONNECT code>:<response code>; a refused CONNECT makes curl fail, hence "; true"
     reg = "curl -s -o /dev/null -w %{http_connect}:%{http_code} https://registry.npmjs.org/left-pad; true"
-    ca = "AGENTBOX_UPSTREAM_CA=${pki}/ca.pem"
-    assert alice(f"{ca} agentbox shell --backend bwrap proj -- {reg}").strip().endswith(":200")
-    assert alice(f"{ca} agentbox shell --backend bwrap --mode strict proj -- {reg}").strip().endswith("403:000")
-    out = alice(f"{ca} agentbox shell --backend bwrap --mode strict proj -- bash -c \"echo \$npm_config_offline \$UV_OFFLINE; touch /cache/x && echo writable\"")
+    assert alice(f"{ab('base')} shell --backend bwrap proj -- {reg}").strip().endswith(":200")
+    assert alice(f"{ab('base')} shell --backend bwrap --mode strict proj -- {reg}").strip().endswith("403:000")
+    out = alice(f"{ab('base')} shell --backend bwrap --mode strict proj -- bash -c \"echo \$npm_config_offline \$UV_OFFLINE; touch /cache/x && echo writable\"")
     assert "true 1" in out and "writable" in out, out
     # overlay writes are thrown away (and the cache dir really exists, so this is not vacuous)
     alice("for d in .local/state/agentbox/*/cache; do test -d $d && test ! -e $d/x || exit 1; done")
     machine.fail("su - alice -c 'agentbox prefetch proj'")  # no lockfile: refuses
 
-    # host config from the home-manager module: default backend bwrap, a strict project
-    alice("mkdir -p .config/agentbox customer && cp ${hostConfig} .config/agentbox/config.json")
+    # host config from the home-manager module: default backend bwrap; the project's own agentbox.nix sets strict
+    alice("mkdir -p .config/agentbox customer/frontend corp fresh && cp ${hostConfig} .config/agentbox/config.json")
+    alice("install -m 644 ${asNix strict} customer/agentbox.nix && install -m 644 ${asNix corp} corp/agentbox.nix")
     doc = alice("agentbox doctor")
-    assert "project /home/alice/customer: mode=strict" in doc, doc
-    assert alice(f"{ca} agentbox shell customer -- {reg}").strip().endswith("403:000")
-    alice("mkdir -p customer/frontend")
-    assert alice(f"{ca} agentbox shell customer/frontend -- {reg}").strip().endswith("403:000")  # subdir stays strict
-    assert alice(f"{ca} agentbox shell proj -- {reg}").strip().endswith(":200")
+    assert "backend bwrap: available" in doc, doc
+    assert alice(f"{ab('customer')} shell customer -- {reg}").strip().endswith("403:000")
+    assert alice(f"{ab('customer')} shell customer/frontend -- {reg}").strip().endswith("403:000")  # subdir of a project: no agentbox.nix of its own, session is the caller's
+    assert alice(f"{ab('base')} shell proj -- {reg}").strip().endswith(":200")
     machine.fail("su - alice -c 'agentbox shell --harness pi proj -- true'")  # pi not enabled
+
+    # integration "corp": login shows the binding, placeholder swapped on its host only
+    out = machine.succeed("su - alice -c 'echo REALCORP | " + ab("corp") + " login corp corp 2>&1'")
+    assert "mcp.corp.example" in out, out
+    curl = "curl -s -o /dev/null -w %{http_code} -X POST -H \"Authorization: Bearer TOK\" https://mcp.corp.example/x"
+    assert alice(f"{ab('corp')} shell corp -- " + curl.replace("TOK", "agentbox-corp-placeholder")).strip() == "200"
+    assert alice(f"{ab('corp')} shell corp -- " + curl.replace("TOK", "stolen")).strip() == "403"
+    seen = machine.succeed("cat /tmp/stub.log")
+    assert "POST mcp.corp.example/x auth=Bearer REALCORP" in seen, seen
+    assert "stolen" not in seen and "corp-placeholder" not in seen, seen
+
+    # agentbox.nix cannot be changed from inside; project config files are guarded the same way
+    machine.succeed("cp ${./guard-write.sh} /home/alice/customer/guard-write.sh && cp ${./guard-write.sh} /home/alice/fresh/guard-write.sh && chown alice /home/alice/customer/guard-write.sh /home/alice/fresh/guard-write.sh")
+    before = alice("sha256sum customer/agentbox.nix")
+    machine.fail("su - alice -c '" + ab("customer") + " shell customer -- sh guard-write.sh'")  # existing file: read-only bind
+    assert alice("sha256sum customer/agentbox.nix") == before, "agentbox.nix was changed from inside"
+    alice("test ! -e customer/agentbox.nix.rejected")
+    alice(f"{ab('base')} shell fresh -- sh guard-write.sh")  # absent file: the write succeeds in the sandbox ...
+    alice("test ! -e fresh/agentbox.nix && test -e fresh/agentbox.nix.rejected")  # ... and is removed afterwards, kept aside
+    # an edit on the host shows up as a diff on the next run, which still starts
+    alice('echo >> customer/agentbox.nix; echo "# host edit" >> customer/agentbox.nix')
+    out = alice(f"{ab('customer')} shell customer -- true 2>&1")
+    assert "agentbox.nix changed since the last run" in out and "+# host edit" in out, out
 
     # LiteLLM for pi: company CA from caFile (no AGENTBOX_UPSTREAM_CA), models from /v1/models
     alice("install -m 600 ${litellmConfig} .config/agentbox/config.json")
     alice("echo sk-litellm-DUMMYREAL | agentbox login litellm")
-    models = alice("agentbox shell proj -- cat /home/agent/.pi/agent/models.json")
+    models = alice(ab("base") + " shell proj -- cat /home/agent/.pi/agent/models.json")
     assert "stub-model" in models and "sk-agentbox-litellm-placeholder" in models and "DUMMYREAL" not in models, models
     post = "curl -s -o /dev/null -w %{http_code} -X POST -H \"Authorization: Bearer KEY\" https://litellm.corp.example/v1/chat/completions"
-    assert alice("agentbox shell proj -- " + post.replace("KEY", "sk-agentbox-litellm-placeholder")).strip() == "200"
-    assert alice("agentbox shell proj -- " + post.replace("KEY", "sk-stolen")).strip() == "403"
+    assert alice(ab("base") + " shell proj -- " + post.replace("KEY", "sk-agentbox-litellm-placeholder")).strip() == "200"
+    assert alice(ab("base") + " shell proj -- " + post.replace("KEY", "sk-stolen")).strip() == "403"
     seen = machine.succeed("cat /tmp/stub.log")
     assert "POST litellm.corp.example/v1/chat/completions auth=Bearer sk-litellm-DUMMYREAL" in seen, seen
     assert "sk-stolen" not in seen and "litellm-placeholder" not in seen, seen

@@ -52,7 +52,7 @@
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           microvm-closure = import ./nix/tests/microvm-closure.nix { inherit pkgs nixpkgs microvm; };
           e2e-bwrap = import ./nix/tests/bwrap.nix {
-            inherit pkgs agentbox;
+            inherit pkgs nixpkgs agentbox;
             hostConfig = import ./nix/tests/hm-eval.nix {
               inherit pkgs;
               module = self.homeManagerModules.default;
