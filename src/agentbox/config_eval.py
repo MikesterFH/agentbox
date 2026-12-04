@@ -3,6 +3,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,28 @@ from pathlib import Path
 from .secrets import config_dir
 
 PROJECT_FILE = "agentbox.nix"
-_EXPR = '(import <cfg/agentbox.nix>) { placeholder = n: "agentbox-${n}-placeholder"; }'
+EVAL_TIMEOUT = 60  # seconds
+_MEM_LIMIT = 2 << 30
+# Only plain data may come out: no paths, functions, derivations or store-path strings.
+_EXPR = """
+let
+  walk = x:
+    if builtins.isPath x || builtins.isFunction x then throw "paths and functions are not allowed"
+    else if builtins.isString x then (if builtins.hasContext x then throw "store paths and derivations are not allowed" else x)
+    else if builtins.isList x then map walk x
+    else if builtins.isAttrs x then
+      (if (x.type or "") == "derivation" then throw "derivations are not allowed" else builtins.mapAttrs (_: walk) x)
+    else x;
+in walk ((import <cfg/agentbox.nix>) { placeholder = n: "agentbox-${n}-placeholder"; })
+"""
+
+
+def _limit_memory():
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (_MEM_LIMIT, _MEM_LIMIT))
+    except (ImportError, ValueError, OSError):
+        pass  # shortcut: no memory cap where RLIMIT_AS is unsupported (macOS), rely on the timeout
 
 
 class ConfigError(Exception):
@@ -25,19 +47,30 @@ def global_config_path() -> Path:
 
 def eval_project(project: Path) -> dict | None:
     f = project / PROJECT_FILE
-    if f.is_symlink():
-        raise ConfigError(f"{PROJECT_FILE} must not be a symlink")
-    if not f.is_file():
+    try:  # O_NOFOLLOW + fstat on the opened fd: no gap between check and read
+        fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
         return None
-    # Only a private copy of the file is visible to the restricted evaluation.
-    with tempfile.TemporaryDirectory(prefix="agentbox-cfg-") as d:
-        shutil.copyfile(f, Path(d) / PROJECT_FILE)
-        r = subprocess.run(
-            ["nix-instantiate", "--eval", "--strict", "--json", "--option", "restrict-eval", "true",
-             "--option", "allowed-uris", "", "-I", f"cfg={d}", "--expr", _EXPR],
-            capture_output=True, text=True)
-        if r.returncode != 0:
-            raise ConfigError(f"{PROJECT_FILE}: {r.stderr.strip().replace(d, '.')}")
+    except OSError as e:
+        raise ConfigError(f"{PROJECT_FILE} must be a regular file, not a symlink ({e.strerror})")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ConfigError(f"{PROJECT_FILE} must be a regular file")
+    with os.fdopen(fd, "rb") as src:
+        # Only a private copy of the file is visible to the restricted evaluation.
+        with tempfile.TemporaryDirectory(prefix="agentbox-cfg-") as d:
+            with open(Path(d) / PROJECT_FILE, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            try:
+                r = subprocess.run(
+                    ["nix-instantiate", "--eval", "--strict", "--json", "--option", "restrict-eval", "true",
+                     "--option", "allowed-uris", "", "--option", "nix-path", "", "-I", f"cfg={d}", "--expr", _EXPR],
+                    capture_output=True, text=True, timeout=EVAL_TIMEOUT, preexec_fn=_limit_memory,
+                    env={**os.environ, "NIX_PATH": ""})
+            except subprocess.TimeoutExpired:
+                raise ConfigError(f"{PROJECT_FILE}: evaluation took longer than {EVAL_TIMEOUT}s")
+            if r.returncode != 0:
+                raise ConfigError(f"{PROJECT_FILE}: {r.stderr.strip().replace(d, '.')}")
     out = json.loads(r.stdout)
     if not isinstance(out, dict):
         raise ConfigError(f"{PROJECT_FILE} must evaluate to an attribute set")

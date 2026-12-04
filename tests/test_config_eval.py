@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 
 import pytest
@@ -123,3 +124,49 @@ def test_policy_harness_names(tmp_path):
     assert b.policy["mode"] == "strict"
     assert b.harness("claude-code") == {"args": [], "env": {}, "skipped": []}
     assert integration_names(b) == ["a", "b"]
+
+
+def test_fifo_and_directory_refused(tmp_path):
+    os.mkfifo(tmp_path / "agentbox.nix")
+    with pytest.raises(ConfigError, match="agentbox.nix"):
+        eval_project(tmp_path)
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "agentbox.nix").mkdir()
+    with pytest.raises(ConfigError, match="agentbox.nix"):
+        eval_project(d)
+
+
+@needs_nix
+def test_nix_path_not_readable(tmp_path, monkeypatch):
+    h = tmp_path / "h"
+    h.mkdir()
+    (h / "secret").write_text("TOPSECRET")
+    monkeypatch.setenv("NIX_PATH", f"h={h}")
+    p = tmp_path / "p"
+    p.mkdir()
+    (p / "agentbox.nix").write_text("{ ... }: { x = builtins.readFile <h/secret>; }")
+    with pytest.raises(ConfigError, match="agentbox.nix") as e:
+        eval_project(p)
+    assert "TOPSECRET" not in str(e.value)
+
+
+@needs_nix
+def test_eval_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_eval, "EVAL_TIMEOUT", 2)
+    (tmp_path / "agentbox.nix").write_text("{ ... }: let f = x: f (x + 1); in { x = f 0; }")
+    with pytest.raises(ConfigError, match="agentbox.nix"):
+        eval_project(tmp_path)
+
+
+@needs_nix
+@pytest.mark.parametrize("expr", [
+    "./.",
+    'derivation { name = "x"; system = "x"; builder = "x"; }',
+    'builtins.toFile "x" "y"',
+    "{ a = [ (x: x) ]; }",
+])
+def test_non_data_rejected(tmp_path, expr):
+    (tmp_path / "agentbox.nix").write_text("{ ... }: { x = %s; }" % expr)
+    with pytest.raises(ConfigError, match="agentbox.nix"):
+        eval_project(tmp_path)
