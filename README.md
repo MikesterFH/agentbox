@@ -35,7 +35,6 @@ programs.agentbox = {
   harnesses = [ "claude-code" "copilot" ];
   defaultHarness = "claude-code";
   defaultBackend = "bwrap";            # "microvm" (Linux default) needs /dev/kvm; macOS: "seatbelt"
-  projects."/home/me/dev/client/acme".mode = "strict";
   # optional, for pi and opencode; keep the URL in private config, not a repo
   litellm = { url = "https://litellm.corp.example"; caFile = ./corp-ca.pem; };
 };

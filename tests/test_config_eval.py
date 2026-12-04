@@ -180,3 +180,32 @@ def test_non_data_rejected(tmp_path, expr):
     (tmp_path / "agentbox.nix").write_text("{ ... }: { x = %s; }" % expr)
     with pytest.raises(ConfigError, match="agentbox.nix"):
         eval_project(tmp_path)
+
+
+def _tpl(name):
+    from importlib.resources import files
+    return files("agentbox").joinpath("templates", name).read_text()
+
+
+def _eval_expr(expr):
+    import subprocess
+    r = subprocess.run(["nix-instantiate", "--eval", "--strict", "--json", "--expr", expr],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@needs_nix
+def test_templates_evaluate_to_empty(tmp_path):
+    (tmp_path / "t.nix").write_text(_tpl("config.nix"))
+    assert _eval_expr(f"import {tmp_path}/t.nix {{ pkgs = null; placeholder = n: n; }}") == {}
+    (tmp_path / "agentbox.nix").write_text(_tpl("agentbox.nix"))
+    assert eval_project(tmp_path) == {}
+
+
+@needs_nix
+def test_project_template_examples_evaluate_when_uncommented(tmp_path):
+    body = "\n".join(l[4:] if l.startswith("  # ") else l for l in _tpl("agentbox.nix").splitlines())
+    (tmp_path / "agentbox.nix").write_text(body)
+    got = eval_project(tmp_path)
+    assert {"azure-devops", "wix", "superpowers"} == set(got["integrations"]) and got["packages"] == ["cmake", "gcc"]

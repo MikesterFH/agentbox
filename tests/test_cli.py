@@ -281,3 +281,46 @@ def test_build_command_builds_without_a_session(tmp_path, monkeypatch, capsys):
     assert cli.main(["build", "--backend", "microvm", str(tmp_path / "p")]) == 0
     assert seen["backend"] == "microvm" and seen["root"] is not None
     assert capsys.readouterr().out.strip() == "/nix/store/vm"
+
+
+def test_init_project_writes_template(tmp_path, capsys):
+    assert cli.main(["init", str(tmp_path)]) == 0
+    assert "packages" in (tmp_path / "agentbox.nix").read_text()
+
+
+def test_init_refuses_overwrite(tmp_path, capsys):
+    (tmp_path / "agentbox.nix").write_text("mine")
+    assert cli.main(["init", str(tmp_path)]) == 2
+    assert "exists, not overwritten" in capsys.readouterr().err
+    assert (tmp_path / "agentbox.nix").read_text() == "mine"
+
+
+def test_init_refuses_symlink(tmp_path, capsys):
+    (tmp_path / "agentbox.nix").symlink_to(tmp_path / "nowhere")
+    assert cli.main(["init", str(tmp_path)]) == 2
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_init_global_uses_config_dir(home):
+    assert cli.main(["init", "--global"]) == 0
+    assert "pkgs" in (home / "cfg/config.nix").read_text()
+
+
+def test_doctor_lists_configs_and_logins(home, monkeypatch, capsys):
+    from agentbox import secrets
+    monkeypatch.chdir(home)
+    (home / "agentbox.nix").write_text("{ ... }: { }")
+    monkeypatch.setattr("shutil.which", lambda n: "/x")
+    tok = {"type": "token", "header": "authorization"}
+    ints = [{"name": n, "hosts": ["h"], "credential": c} for n, c in
+            (("have", tok), ("lack", tok), ("oa", {"type": "oauth"}))] + [{"name": "plain", "hosts": []}]
+    _stub_build(monkeypatch, ints)
+    monkeypatch.setattr(secrets, "integration_secrets", lambda i: ({"have": "x"}, ["hosts of lack changed since login; run agentbox login lack"]))
+    assert cli.main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "config global:" in out and "(missing)" in out
+    assert f"config project: {home / 'agentbox.nix'} (found)" in out
+    assert "integration have: login stored" in out
+    assert "integration lack: login binding changed (run agentbox login lack)" in out
+    assert "integration oa: oauth" in out
+    assert "integration plain: no credential" in out

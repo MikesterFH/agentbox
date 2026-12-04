@@ -60,7 +60,6 @@
                 enable = true;
                 harnesses = [ "claude-code" "copilot" ];
                 defaultBackend = "bwrap";
-                projects."/home/alice/customer".mode = "strict";
               };
             };
           };

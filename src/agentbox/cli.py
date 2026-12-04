@@ -55,6 +55,9 @@ def _parser():
     lg = sub.add_parser("login", help="store a real credential on this host (read from stdin)")
     lg.add_argument("provider", metavar="NAME")
     lg.add_argument("dir", nargs="?", default=".")
+    it = sub.add_parser("init", help="write a commented config template (DIR/agentbox.nix, or the global one)")
+    it.add_argument("--global", dest="global_", action="store_true")
+    it.add_argument("dir", nargs="?", default=".")
     sub.add_parser("doctor", help="backends and credentials available here")
     return ap
 
@@ -99,6 +102,26 @@ def _login(provider: str, project: str = ".") -> int:
     return 0
 
 
+def _init(args) -> int:
+    from importlib.resources import files
+
+    from . import config_eval
+    name = "config.nix" if args.global_ else config_eval.PROJECT_FILE
+    target = config_eval.global_config_path() if args.global_ else Path(args.dir) / name
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # O_EXCL refuses an existing file and, even a dangling, symlink.
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        return _err(f"{target} exists, not overwritten")
+    except OSError as e:
+        return _err(f"{target}: {e.strerror}")
+    with os.fdopen(fd, "w") as f:
+        f.write(files("agentbox").joinpath("templates", name).read_text())
+    print(f"agentbox: wrote {target}")
+    return 0
+
+
 def _doctor() -> int:
     have = secrets.load_all()
     print(f"config: {default_config_path()}")
@@ -110,6 +133,31 @@ def _doctor() -> int:
     cfg = load_config(default_config_path())
     if cfg.litellm:
         print(f"litellm: {cfg.litellm['url']}")
+    from . import config_eval
+    g, p = config_eval.global_config_path(), Path(config_eval.PROJECT_FILE).absolute()
+    for kind, f in (("global", g), ("project", p)):
+        print(f"config {kind}: {f} ({'found' if f.is_file() else 'missing'})")
+    if not shutil.which("nix-build"):
+        print("integrations: skipped (nix not found)")
+        return 0
+    try:
+        found = config_eval.build(Path("."), "bwrap", cfg.default_mode).policy["integrations"]
+    except (KeyError, config_eval.ConfigError) as e:
+        print(f"integrations: cannot evaluate the config ({str(e).splitlines()[0] if str(e) else e!r})")
+        return 0
+    stored, warn = secrets.integration_secrets(found)
+    for i in found:
+        c, n = i.get("credential"), i["name"]
+        if not c:
+            print(f"integration {n}: no credential")
+        elif c["type"] == "oauth":
+            print(f"integration {n}: oauth")
+        elif n in stored:
+            print(f"integration {n}: login stored")
+        elif any(w.startswith(f"hosts of {n} ") for w in warn):
+            print(f"integration {n}: login binding changed (run agentbox login {n})")
+        else:
+            print(f"integration {n}: login missing")
     return 0
 
 
@@ -279,6 +327,8 @@ def main(argv=None) -> int:
         return _login(args.provider, args.dir)
     if args.command == "build":
         return _build_only(args)
+    if args.command == "init":
+        return _init(args)
     if args.command == "doctor":
         return _doctor()
     if args.command == "prefetch":
