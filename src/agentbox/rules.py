@@ -2,6 +2,8 @@
 
 Pure functions, no mitmproxy import, so the rules are tested on their own.
 """
+import base64
+import binascii
 import re
 import secrets as _secrets
 from dataclasses import dataclass
@@ -29,12 +31,66 @@ CRED_HEADERS = ("authorization", "x-api-key")
 MINT_PREFIX = "agentbox-copilot-"
 
 
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+
+
+def placeholder(name: str) -> str:
+    return f"agentbox-{name}-placeholder"
+
+
+@dataclass(frozen=True)
+class HostRule:
+    host: str  # exact, or "*.example.com" for any subdomain (not the apex)
+    methods: frozenset[str] | None  # None = any
+
+    def matches(self, host: str) -> bool:
+        host, pat = host.lower(), self.host.lower()
+        if pat.startswith("*."):
+            return host.endswith(pat[1:]) and len(host) > len(pat) - 1
+        return host == pat
+
+
+def host_rule(entry: str | dict) -> HostRule:
+    if isinstance(entry, str):
+        return HostRule(entry, READ_METHODS)
+    return HostRule(entry["host"], None if entry.get("methods", "read") == "any" else READ_METHODS)
+
+
+@dataclass(frozen=True)
+class Credential:
+    type: str
+    header: str = "authorization"
+    scheme: str | None = None
+
+
+@dataclass(frozen=True)
+class Integration:
+    name: str
+    hosts: tuple[HostRule, ...]
+    credential: Credential | None
+
+
 @dataclass(frozen=True)
 class Policy:
     providers: tuple[str, ...]
     mode: str
     # The host's LiteLLM gateway (from host config only); any method, like a provider.
     litellm_host: str | None = None
+    integrations: tuple[Integration, ...] = ()
+    hosts: tuple[HostRule, ...] = ()
+
+
+def policy_from_json(d: dict) -> Policy:
+    integrations = []
+    for i in d.get("integrations", []):
+        name = i["name"]
+        if not NAME_RE.fullmatch(name) or name in PLACEHOLDERS:
+            raise ValueError(f"bad integration name {name!r}")
+        c = i.get("credential")
+        cred = Credential(c["type"], c.get("header", "authorization").lower(), c.get("scheme")) if c else None
+        integrations.append(Integration(name, tuple(host_rule(h) for h in i["hosts"]), cred))
+    return Policy(tuple(d["providers"]), d["mode"], d.get("litellm_host"), tuple(integrations),
+                  tuple(host_rule(h) for h in d.get("hosts", [])))
 
 
 @dataclass
@@ -59,7 +115,7 @@ def mint(real_token: str, minted: dict[str, str]) -> str:
 
 
 def _route(policy: Policy, host: str):
-    """(provider or None for a registry, allowed methods) or None if the host is not allowed."""
+    """(provider or integration name, or None for a credential-less host; allowed methods) or None if the host is not allowed."""
     for provider in policy.providers:
         for pattern, methods in PROVIDER_HOSTS[provider]:
             if re.fullmatch(pattern, host):
@@ -67,6 +123,13 @@ def _route(policy: Policy, host: str):
     # shortcut: matches the host name only, not the port; fine while one LiteLLM runs per host name.
     if "litellm" in policy.providers and policy.litellm_host and host.lower() == policy.litellm_host.lower():
         return "litellm", None
+    for i in policy.integrations:
+        for r in i.hosts:
+            if r.matches(host):
+                return i.name, r.methods
+    for r in policy.hosts:
+        if r.matches(host):
+            return None, r.methods
     if policy.mode == "registries" and host in REGISTRY_HOSTS:
         return None, READ_METHODS
     return None
@@ -84,13 +147,25 @@ def _swap(value: str, provider: str | None, secrets: dict[str, str], minted: dic
         return None
     scheme, token = m.group(1), m.group(2)
     real = None
-    if token == PLACEHOLDERS[provider]:
+    if token == PLACEHOLDERS.get(provider, placeholder(provider)):
         real = secrets.get(provider)
     elif provider == "github-copilot":
         real = minted.get(token)
     if real is None:
         return None
     return f"{scheme} {real}" if scheme else real
+
+
+def _swap_basic(value: str, name: str, secrets: dict[str, str]) -> str | None:
+    m = re.fullmatch(r"\s*(?i:basic)\s+(\S+)\s*", value)
+    try:
+        user, _, pw = base64.b64decode(m.group(1), validate=True).decode().partition(":") if m else (None, "", "")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+    real = secrets.get(name)
+    if user is None or pw != placeholder(name) or real is None:
+        return None
+    return "Basic " + base64.b64encode(f"{user}:{real}".encode()).decode()
 
 
 def decide(policy: Policy, req: Request, secrets: dict[str, str], minted: dict[str, str]) -> Verdict:
@@ -100,14 +175,22 @@ def decide(policy: Policy, req: Request, secrets: dict[str, str], minted: dict[s
     provider, methods = route
     if methods is not None and req.method.upper() not in methods:
         return Verdict(False, f"method {req.method} not allowed on {req.host}", req.headers)
+    cred = next((i.credential for i in policy.integrations if i.name == provider), None)
+    cred_headers = CRED_HEADERS + ((cred.header,) if cred else ())
     out = []
     for name, value in req.headers:
-        if provider is None and name.lower() == "cookie":
+        lname = name.lower()
+        if provider is None and lname == "cookie":
             continue  # a registry session cookie would authenticate an attacker's account
-        if name.lower() in CRED_HEADERS:
-            swapped = _swap(value, provider, secrets, minted)
+        if lname in cred_headers:
+            if cred and lname == cred.header and cred.scheme == "basic":
+                swapped = _swap_basic(value, provider, secrets)
+            elif cred and lname == cred.header or provider in PLACEHOLDERS:
+                swapped = _swap(value, provider, secrets, minted)
+            else:
+                swapped = None  # credential-less host, or a header this integration does not own
             if swapped is None:
-                return Verdict(False, f"credential in {name.lower()} is not a placeholder", req.headers)
+                return Verdict(False, f"credential in {lname} is not a placeholder", req.headers)
             value = swapped
         out.append((name, value))
     return Verdict(True, "allowed", out)

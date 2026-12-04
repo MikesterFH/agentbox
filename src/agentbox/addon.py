@@ -5,7 +5,7 @@ from pathlib import Path
 
 from mitmproxy import http
 
-from .rules import Policy, Request, decide, host_allowed, mint
+from .rules import Request, decide, host_allowed, mint, policy_from_json
 
 
 class Agentbox:
@@ -77,7 +77,6 @@ class Agentbox:
 def from_env() -> Agentbox:
     from .secrets import load_all
 
-    p = json.loads(os.environ["AGENTBOX_POLICY"])
-    return Agentbox(Policy(tuple(p["providers"]), p["mode"], p.get("litellm_host")), load_all(),
+    return Agentbox(policy_from_json(json.loads(os.environ["AGENTBOX_POLICY"])), load_all(),
                     Path(os.environ["AGENTBOX_LOG"]))
 
