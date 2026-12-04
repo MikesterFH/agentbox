@@ -90,9 +90,11 @@ def test_login_oauth_stores_bound_record(home, monkeypatch):
     _stub_build(monkeypatch, [i])
     rec = {"token_endpoint": "https://a/t", "client_id": "c", "refresh_token": "R", "access_token": "A", "expires_at": 1.0}
     monkeypatch.setattr("agentbox.oauth.login", lambda name, url, **k: rec if url == i["resource"] else None)
-    assert cli.main(["login", "ado", str(home)]) == 0
     from agentbox import secrets
-    assert secrets.read_oauth(i) == rec
+    monkeypatch.setattr("agentbox.oauth.store_login", lambda i_, r: secrets.store_oauth(i_, r) or stored.append(1))
+    stored = []
+    assert cli.main(["login", "ado", str(home)]) == 0
+    assert secrets.read_oauth(i) == rec and stored
 
 
 def test_login_shows_binding_and_prompts_with_name(home, monkeypatch, capsys):
@@ -316,14 +318,15 @@ def test_doctor_lists_configs_and_logins(home, monkeypatch, capsys):
     monkeypatch.setattr("shutil.which", lambda n: "/x")
     tok = {"type": "token", "header": "authorization"}
     ints = [{"name": n, "hosts": ["h"], "credential": c} for n, c in
-            (("have", tok), ("lack", tok), ("oa", {"type": "oauth"}))] + [{"name": "plain", "hosts": []}]
+            (("have", tok), ("lack", tok), ("login", tok), ("oa", {"type": "oauth"}))] + [{"name": "plain", "hosts": []}]
     _stub_build(monkeypatch, ints)
-    monkeypatch.setattr(secrets, "integration_secrets", lambda i: ({"have": "x"}, ["hosts of lack changed since login; run agentbox login lack", "integration oa has no login; run agentbox login oa"]))
+    st = {"have": "ok", "lack": "changed", "login": "ok", "oa": "missing"}
+    monkeypatch.setattr(secrets, "integration_status", lambda i, **k: st[i["name"]])
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "config global:" in out and "(missing)" in out
     assert f"config project: {home / 'agentbox.nix'} (found)" in out
     assert "integration have: login stored" in out
     assert "integration lack: login binding changed (run agentbox login lack)" in out
-    assert "integration oa: login missing" in out
+    assert "integration oa: login missing" in out and "integration login: login stored" in out
     assert "integration plain: no credential" in out

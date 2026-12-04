@@ -17,6 +17,7 @@ class Stub:
         self.posts, self.refresh_ok, stub = [], refresh_ok, self
         self.refresh_status, self.prm_resource, self.issuer = 400, None, None
         self.www_scope, self.prm_scopes, self.no_refresh = None, None, False
+        self.refresh_error, self.fallback = "invalid_grant", False
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -31,6 +32,10 @@ class Stub:
 
             def do_GET(self):
                 b = stub.base
+                if self.path == "/.well-known/oauth-protected-resource" and stub.fallback:
+                    return self.send(200, {"authorization_servers": [b], "resource": b})
+                if self.path == "/mcp" and stub.fallback:
+                    return self.send(401, {})
                 if self.path == "/mcp":
                     return self.send(401, {}, [("WWW-Authenticate", f'Bearer resource_metadata="{b}/prm"' + (f' scope="{stub.www_scope}"' if stub.www_scope else ""))])
                 if self.path == "/prm":
@@ -51,7 +56,7 @@ class Stub:
                 stub.posts.append(("token", d))
                 if d["grant_type"] == "refresh_token":
                     if not stub.refresh_ok:
-                        return self.send(stub.refresh_status, {"error": "invalid_grant", "detail": d["refresh_token"]})
+                        return self.send(stub.refresh_status, {"error": stub.refresh_error, "detail": d["refresh_token"]})
                     return self.send(200, {"access_token": "A2", "refresh_token": "R2", "expires_in": 3600})
                 self.send(200, {"access_token": "A1", "expires_in": 3600, **({} if stub.no_refresh else {"refresh_token": "R1"})})
 
@@ -340,3 +345,74 @@ def test_no_login_vs_changed_warnings(stub):
     stored(stub, 1.0)
     assert "changed" in secrets.integration_secrets([{**i, "hosts": ["evil.example"]}])[1][0]
     assert secrets.integration_secrets([i])[1] == []
+
+
+def test_fallback_prm_resource_is_the_origin(stub):
+    stub.fallback = True
+    assert oauth.login("wix", stub.base + "/mcp", open_browser=browser())["access_token"] == "A1"
+
+
+def test_relogin_clears_dead_flag(stub):
+    stub.refresh_ok = False
+    i = stored(stub, 0.0)
+    with pytest.raises(oauth.OAuthError):
+        oauth.access_token(i, 1.0)
+    secrets.store_oauth(i, {"token_endpoint": stub.base + "/token", "client_id": "cid", "refresh_token": "NEW",
+                            "access_token": "AN", "expires_at": 1000.0})
+    stub.refresh_ok = True
+    assert oauth.access_token(i, 2000.0) == "A2"  # a fresh login's refresh token is tried
+    assert stub.posts[-1][1]["refresh_token"] == "NEW"
+
+
+def test_relogin_clears_transient_backoff(stub):
+    stub.refresh_ok, stub.refresh_status = False, 503
+    i = stored(stub, 0.0)
+    with pytest.raises(oauth.OAuthError):
+        oauth.access_token(i, 1000.0)
+    secrets.store_oauth(i, {"token_endpoint": stub.base + "/token", "client_id": "cid", "refresh_token": "NEW",
+                            "access_token": "AN", "expires_at": 1000.0})
+    stub.refresh_ok = True
+    assert oauth.access_token(i, 1010.0) == "A2"
+
+
+def test_other_400_is_transient_and_code_logged(stub, tmp_path):
+    stub.refresh_ok, stub.refresh_error = False, "invalid_scope"
+    i = stored(stub, 0.0)
+    log = tmp_path / "proxy.log"
+    sec = addon.OAuthSecrets({}, [i], log)
+    assert sec.get("wix") is None
+    assert "invalid_scope" in log.read_text() and "expired" not in log.read_text() and "R1" not in log.read_text()
+    stub.refresh_ok = True
+    import time
+    assert oauth.access_token(i, time.time() + 100) == "A2"  # backed off only 30 s, not dead
+
+
+def test_store_login_waits_for_the_lock(stub):
+    import fcntl
+    import os
+    i = integ(stub)
+    rec = {"token_endpoint": stub.base + "/token", "client_id": "cid", "refresh_token": "R", "access_token": "A", "expires_at": 1.0}
+    secrets.store_oauth(i, rec)  # creates the dir
+    fd = os.open(secrets.config_dir() / "secrets" / "wix.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    t = threading.Thread(target=lambda: oauth.store_login(i, {**rec, "access_token": "NEW"}))
+    t.start()
+    t.join(0.5)
+    assert t.is_alive()
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    t.join(5)
+    os.close(fd)
+    assert secrets.read_oauth(i)["access_token"] == "NEW"
+
+
+def test_integration_status_structured(stub):
+    names = {"name": "login", "hosts": ["h"], "credential": {"type": "token", "header": "authorization"}}
+    assert secrets.integration_status(names) == "missing"
+    secrets.store_integration(names, "T")
+    assert secrets.integration_status(names) == "ok"
+    assert secrets.integration_status({**names, "hosts": ["x"]}) == "changed"
+    i = integ(stub)
+    assert secrets.integration_status(i) == "missing"
+    secrets.store_oauth(i, {"token_endpoint": "https://a/t", "client_id": "c", "refresh_token": None, "access_token": "A", "expires_at": 1000.0})
+    assert secrets.integration_status(i, now=1e9) == "expired"
+    assert secrets.integration_status(i, now=0.0) == "ok"

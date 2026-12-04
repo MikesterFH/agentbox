@@ -19,7 +19,8 @@ LOGIN_TIMEOUT = 300
 CONN_TIMEOUT = 10  # an idle connection to the redirect listener
 HTTP_TIMEOUT = 10
 RETRY_AFTER = 30  # seconds before a transient refresh failure is retried
-_failed: dict[str, tuple[float, str, bool]] = {}  # name -> (retry not before, message, permanent)
+# name -> (retry not before, message, permanent, the refresh token that failed); a re-login brings a different one
+_failed: dict[str, tuple[float, str, bool, str]] = {}
 
 
 class OAuthError(Exception):
@@ -58,7 +59,12 @@ def _call(url: str, what: str, data: dict | None = None, as_json=False, accept_4
     except urllib.error.HTTPError as e:
         if accept_401 and e.code == 401:
             return 401, dict(e.headers), b""
-        raise OAuthError(f"{what}: HTTP {e.code}", permanent=e.code in (400, 401)) from None
+        try:
+            code = re.sub(r"[^A-Za-z0-9_]", "", str(json.loads(e.read(4096)).get("error", "")))[:40]
+        except (ValueError, AttributeError, OSError):
+            code = ""
+        dead = (e.code, code) in ((400, "invalid_grant"), (401, "invalid_client"))
+        raise OAuthError(f"{what}: HTTP {e.code} {code}".rstrip(), permanent=dead) from None
     except (urllib.error.URLError, OSError) as e:
         raise OAuthError(f"{what}: unreachable") from None
 
@@ -87,7 +93,8 @@ def discover(resource_url: str) -> tuple[dict, str | None]:
     u = urllib.parse.urlsplit(resource_url)
     prm_url = m.group(1) if m else f"{u.scheme}://{u.netloc}/.well-known/oauth-protected-resource"
     prm = _json(prm_url, "protected resource metadata")
-    if str(prm.get("resource", "")).rstrip("/") != resource_url.rstrip("/"):
+    ok = {resource_url.rstrip("/")} | (set() if m else {f"{u.scheme}://{u.netloc}"})  # RFC 9728 3.3: the origin for the well-known fallback
+    if str(prm.get("resource", "")).rstrip("/") not in ok:
         raise OAuthError("protected resource metadata names a different resource than the one asked for")
     servers = prm.get("authorization_servers")
     if not servers or not isinstance(servers[0], str):
@@ -175,6 +182,8 @@ def _flock(name: str):
     """An exclusive lock shared by every agentbox process on this host, next to the record."""
     d = secrets.config_dir() / "secrets"
     try:
+        secrets._private_dir(secrets.config_dir())
+        secrets._private_dir(d)
         fd = os.open(d / f"{name}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     except OSError:
         raise OAuthError(f"no valid login for {name}") from None
@@ -195,8 +204,8 @@ def access_token(i: dict, now: float) -> str:
         expired = f"login of {name} expired; run agentbox login {name}"
         if not rec["refresh_token"]:
             raise OAuthError(expired, permanent=True)
-        retry, msg, permanent = _failed.get(name, (0, "", False))
-        if permanent or now < retry:
+        retry, msg, permanent, bad = _failed.get(name, (0, "", False, ""))
+        if bad == rec["refresh_token"] and (permanent or now < retry):
             raise OAuthError(msg, permanent=permanent)
         try:
             t = _json(_check_url(rec["token_endpoint"], "token endpoint"), "token refresh", data={
@@ -205,12 +214,21 @@ def access_token(i: dict, now: float) -> str:
             if not t.get("access_token"):
                 raise OAuthError("token refresh returned no access token")
         except OAuthError as e:
-            _failed[name] = (now + RETRY_AFTER, expired if e.permanent else str(e), e.permanent)
+            _failed[name] = (now + RETRY_AFTER, expired if e.permanent else str(e), e.permanent, rec["refresh_token"])
             raise OAuthError(expired if e.permanent else str(e), permanent=e.permanent) from None
         _failed.pop(name, None)
         rec = {**rec, "access_token": t["access_token"], "refresh_token": t.get("refresh_token") or rec["refresh_token"],
                "expires_at": now + float(t.get("expires_in", 3600))}
         secrets.store_oauth(i, rec)
         return rec["access_token"]
+    finally:
+        os.close(fd)
+
+
+def store_login(i: dict, rec: dict) -> None:
+    """Store a new login under the refresh lock, so a concurrent refresh cannot overwrite it."""
+    fd = _flock(i["name"])
+    try:
+        secrets.store_oauth(i, rec)
     finally:
         os.close(fd)

@@ -96,7 +96,7 @@ def _login(provider: str, project: str = ".") -> int:
             if not i.get("resource"):
                 return _err(f"integration {provider} has no mcp.url to log in to")
             try:
-                secrets.store_oauth(i, oauth.login(provider, i["resource"]))
+                oauth.store_login(i, oauth.login(provider, i["resource"]))
             except (oauth.OAuthError, ValueError) as e:
                 return _err(str(e))
             return 0
@@ -152,17 +152,14 @@ def _doctor() -> int:
     except (KeyError, config_eval.ConfigError) as e:
         print(f"integrations: cannot evaluate the config ({str(e).splitlines()[0] if str(e) else e!r})")
         return 0
-    stored, warn = secrets.integration_secrets(found)
     for i in found:
         c, n = i.get("credential"), i["name"]
         if not c:
             print(f"integration {n}: no credential")
-        elif n in stored or (c["type"] == "oauth" and not any(n in w.split() for w in warn)):
-            print(f"integration {n}: login stored")
-        elif any(w.startswith(f"hosts of {n} ") for w in warn):
-            print(f"integration {n}: login binding changed (run agentbox login {n})")
-        else:
-            print(f"integration {n}: login missing")
+            continue
+        st = secrets.integration_status(i)
+        print(f"integration {n}: " + {"ok": "login stored", "changed": f"login binding changed (run agentbox login {n})",
+                                       "expired": f"login expired (run agentbox login {n})"}.get(st, "login missing"))
     return 0
 
 

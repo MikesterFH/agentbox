@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from .rules import PLACEHOLDERS, integration_from_json
@@ -79,29 +80,40 @@ def read_oauth(i: dict) -> dict | None:
     return None
 
 
+def integration_status(i: dict, now: float | None = None) -> str:
+    """"ok", "missing" (no login), "changed" (hosts differ from the login's) or "expired" (OAuth, no refresh token)."""
+    n = i["name"]
+    try:
+        rec = json.loads((config_dir() / "secrets" / n).read_text())
+        assert isinstance(rec, dict)
+    except (OSError, ValueError, AssertionError):
+        return "missing"
+    if i["credential"]["type"] == "oauth":
+        if "oauth" not in rec:
+            return "missing"
+        o = read_oauth(i)
+        if o is None:
+            return "changed"
+        return "expired" if not o["refresh_token"] and o["expires_at"] - (time.time() if now is None else now) < 60 else "ok"
+    if not isinstance(rec.get("value"), str):
+        return "missing"
+    return "ok" if rec.get("binding") == _binding(i) else "changed"
+
+
 def integration_secrets(integrations: list[dict]) -> tuple[dict[str, str], list[str]]:
-    """Tokens whose stored binding still matches the integration, plus a warning for each that does not."""
+    """Tokens whose stored binding still matches the integration, plus a warning for each that is not usable."""
     got, warn = {}, []
     for i in integrations:
         if not i.get("credential"):
             continue
-        n = i["name"]
-        if i["credential"]["type"] == "oauth":  # the proxy refreshes these on use
-            if read_oauth(i) is None:
-                try:
-                    has = "oauth" in json.loads((config_dir() / "secrets" / n).read_text())
-                except (OSError, ValueError, TypeError):
-                    has = False
-                warn.append(f"hosts of {n} changed since login; run agentbox login {n}" if has
-                            else f"integration {n} has no login; run agentbox login {n}")
-            continue
-        try:
-            rec = json.loads((config_dir() / "secrets" / n).read_text())
-        except (OSError, ValueError):
+        n, st = i["name"], integration_status(i)
+        if st == "ok":
+            if i["credential"]["type"] != "oauth":  # the proxy refreshes oauth ones on use
+                got[n] = json.loads((config_dir() / "secrets" / n).read_text())["value"]
+        elif st == "missing":
             warn.append(f"integration {n} has no login; run agentbox login {n}")
-            continue
-        if isinstance(rec, dict) and isinstance(rec.get("value"), str) and rec.get("binding") == _binding(i):
-            got[n] = rec["value"]
+        elif st == "expired":
+            warn.append(f"login of {n} expired; run agentbox login {n}")
         else:
             warn.append(f"hosts of {n} changed since login; run agentbox login {n}")
     return got, warn
