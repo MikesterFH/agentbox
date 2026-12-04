@@ -4,7 +4,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .rules import NAME_RE, PLACEHOLDERS, host_rule
+from .rules import PLACEHOLDERS, integration_from_json
 
 PROVIDERS = tuple(PLACEHOLDERS)
 
@@ -37,19 +37,21 @@ def store(provider: str, value: str) -> None:
 
 
 def _binding(i: dict) -> dict:
-    """What a stored token is bound to: the same hosts (normalised, unordered), header and scheme."""
-    c = i["credential"]
-    hosts = sorted({(r.host.lower(), tuple(sorted(r.methods or ()))) for r in map(host_rule, i["hosts"])})
-    return {"hosts": hosts, "header": c["header"], "scheme": c["scheme"]}
+    """What a stored token is bound to: type, header, scheme and the hosts (normalised, unordered)."""
+    n = integration_from_json(i)
+    c = n.credential
+    hosts = sorted([r.host.lower(), sorted(r.methods or ())] for r in n.hosts)
+    return {"hosts": hosts, "type": c.type, "header": c.header, "scheme": c.scheme}
 
 
 def store_integration(i: dict, value: str) -> None:
     """Store a token bound to the integration's hosts, so a project file cannot redirect it."""
-    if not NAME_RE.fullmatch(i["name"]) or i["name"] in PROVIDERS:
+    if i["name"] in PROVIDERS:
         raise ValueError(f"bad integration name {i['name']!r}")
+    binding = _binding(i)  # validates the name
     if not value.strip():
         raise ValueError("empty credential")
-    _write(i["name"], json.dumps({"value": value.strip(), "binding": _binding(i)}))
+    _write(i["name"], json.dumps({"value": value.strip(), "binding": binding}))
 
 
 def integration_secrets(integrations: list[dict]) -> tuple[dict[str, str], list[str]]:
@@ -64,7 +66,7 @@ def integration_secrets(integrations: list[dict]) -> tuple[dict[str, str], list[
         except (OSError, ValueError):
             warn.append(f"integration {n} has no login; run agentbox login {n}")
             continue
-        if isinstance(rec, dict) and rec.get("binding") == json.loads(json.dumps(_binding(i))):
+        if isinstance(rec, dict) and isinstance(rec.get("value"), str) and rec.get("binding") == _binding(i):
             got[n] = rec["value"]
         else:
             warn.append(f"hosts of {n} changed since login; run agentbox login {n}")

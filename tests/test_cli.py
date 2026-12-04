@@ -54,9 +54,12 @@ def test_doctor(home, capsys):
     assert "bwrap" in out and "anthropic" in out
 
 
-def _stub_build(monkeypatch, integrations):
+def _stub_build(monkeypatch, integrations, project=True):
+    proj = {"integrations": {i["name"]: {} for i in integrations}} if project else None
+
     class B:
         policy = {"integrations": integrations}
+        project = proj
     monkeypatch.setattr("agentbox.config_eval.build", lambda *a, **k: B())
 
 
@@ -83,3 +86,21 @@ def test_login_oauth_not_yet(home, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
     assert cli.main(["login", "ado", str(home)]) != 0
     assert "Task 10" in capsys.readouterr().err
+
+
+def test_login_shows_binding_and_prompts_with_name(home, monkeypatch, capsys):
+    _stub_build(monkeypatch, [ADO])
+    prompts = []
+    monkeypatch.setattr("sys.stdin", type("T", (io.StringIO,), {"isatty": lambda s: True})())
+    monkeypatch.setattr("getpass.getpass", lambda p: prompts.append(p) or "PAT")
+    assert cli.main(["login", "ado", str(home)]) == 0
+    err = capsys.readouterr().err
+    assert "dev.azure.com" in err and "agentbox.nix" in err and "authorization" in err
+    assert prompts == ["ado credential: "]
+
+
+def test_login_global_integration_says_global(home, monkeypatch, capsys):
+    _stub_build(monkeypatch, [ADO], project=False)
+    monkeypatch.setattr("sys.stdin", io.StringIO("PAT\n"))
+    assert cli.main(["login", "ado", str(home)]) == 0
+    assert "global config" in capsys.readouterr().err

@@ -99,3 +99,19 @@ def test_missing_login_warns():
 
 def test_integration_without_credential_skipped():
     assert secrets.integration_secrets([bound(credential=None)]) == ({}, [])
+
+
+def test_record_without_string_value_warns(confdir):
+    import json
+    secrets.store_integration(ADO, "PAT")
+    f = confdir / "secrets/ado"
+    f.write_text(json.dumps({**json.loads(f.read_text()), "value": None}))
+    assert secrets.integration_secrets([ADO])[0] == {}
+
+
+def test_defaults_normalised_and_type_bound():
+    secrets.store_integration(bound(credential={"type": "token", "scheme": "basic"}), "PAT")
+    same = bound(credential={"type": "token", "header": "Authorization", "scheme": "basic"})
+    assert secrets.integration_secrets([same])[0] == {"ado": "PAT"}
+    oauth = bound(credential={"type": "oauth", "header": "authorization", "scheme": "basic"})
+    assert secrets.integration_secrets([oauth])[0] == {}

@@ -80,15 +80,17 @@ class Policy:
     hosts: tuple[HostRule, ...] = ()
 
 
+def integration_from_json(i: dict) -> Integration:
+    name = i["name"]
+    if not NAME_RE.fullmatch(name) or name in PLACEHOLDERS:
+        raise ValueError(f"bad integration name {name!r}")
+    c = i.get("credential")
+    cred = Credential(c["type"], c.get("header", "authorization").lower(), c.get("scheme")) if c else None
+    return Integration(name, tuple(host_rule(h) for h in i["hosts"]), cred)
+
+
 def policy_from_json(d: dict) -> Policy:
-    integrations = []
-    for i in d.get("integrations", []):
-        name = i["name"]
-        if not NAME_RE.fullmatch(name) or name in PLACEHOLDERS:
-            raise ValueError(f"bad integration name {name!r}")
-        c = i.get("credential")
-        cred = Credential(c["type"], c.get("header", "authorization").lower(), c.get("scheme")) if c else None
-        integrations.append(Integration(name, tuple(host_rule(h) for h in i["hosts"]), cred))
+    integrations = [integration_from_json(i) for i in d.get("integrations", [])]
     return Policy(tuple(d["providers"]), d["mode"], d.get("litellm_host"), tuple(integrations),
                   tuple(host_rule(h) for h in d.get("hosts", [])))
 

@@ -62,11 +62,21 @@ def _err(msg: str) -> int:
     return 2
 
 
+def _show_binding(i: dict, project_integrations: dict, project: str) -> None:
+    c = i["credential"]
+    src = f"{Path(project) / 'agentbox.nix'} (project file)" if i["name"] in project_integrations else "the global config"
+    hosts = ", ".join(h if isinstance(h, str) else f"{h['host']} ({h.get('methods', 'read')})" for h in i["hosts"])
+    print(f"agentbox: the {i['name']} token will be sent only to: {hosts}\n"
+          f"  header {c.get('header', 'authorization')}, scheme {c.get('scheme')}; defined in {src}", file=sys.stderr)
+
+
 def _login(provider: str, project: str = ".") -> int:
+    i_ = None
     if provider not in secrets.PROVIDERS:
         from . import config_eval
         try:
-            found = config_eval.build(Path(project), "bwrap", "registries").policy["integrations"]
+            b = config_eval.build(Path(project), "bwrap", "registries")
+            found = b.policy["integrations"]
         except config_eval.ConfigError as e:
             return _err(str(e))
         i = next((i for i in found if i["name"] == provider), None)
@@ -77,10 +87,11 @@ def _login(provider: str, project: str = ".") -> int:
             return _err(f"integration {provider} has no credential")
         if i["credential"]["type"] != "token":
             return _err("OAuth login comes in Task 10")
-        provider = i
+        _show_binding(i, (b.project or {}).get("integrations", {}), project)
+        provider, i_ = i["name"], i
     value = getpass.getpass(f"{provider} credential: ") if sys.stdin.isatty() else sys.stdin.read()
     try:
-        secrets.store_integration(provider, value) if isinstance(provider, dict) else secrets.store(provider, value)
+        secrets.store_integration(i_, value) if i_ else secrets.store(provider, value)
     except ValueError as e:
         return _err(str(e))
     return 0
