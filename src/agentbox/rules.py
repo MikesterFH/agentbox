@@ -177,11 +177,12 @@ def decide(policy: Policy, req: Request, secrets: dict[str, str], minted: dict[s
         return Verdict(False, f"method {req.method} not allowed on {req.host}", req.headers)
     cred = next((i.credential for i in policy.integrations if i.name == provider), None)
     cred_headers = CRED_HEADERS + ((cred.header,) if cred else ())
+    policy_providers = PLACEHOLDERS.keys()
     out = []
     for name, value in req.headers:
         lname = name.lower()
-        if provider is None and lname == "cookie":
-            continue  # a registry session cookie would authenticate an attacker's account
+        if provider not in policy_providers and lname == "cookie":
+            continue  # a session cookie on a registry or integration host would authenticate an attacker's account
         if lname in cred_headers:
             if cred and lname == cred.header and cred.scheme == "basic":
                 swapped = _swap_basic(value, provider, secrets)

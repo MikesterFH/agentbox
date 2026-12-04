@@ -163,3 +163,14 @@ def test_placeholder_format():
 def test_policy_from_json_rejects_bad_names(name):
     with pytest.raises(ValueError):
         policy_from_json({"providers": [], "mode": "strict", "integrations": [{"name": name, "hosts": [], "credential": None}]})
+
+
+def test_integration_without_credential_drops_cookie():
+    i = Integration("plain", (host_rule({"host": "plain.example", "methods": "any"}),), None)
+    v = decide(Policy((), "strict", integrations=(i,)), req("plain.example", "GET", [("Cookie", "s=evil"), ("X-A", "1")]), {}, {})
+    assert v.allow and hdr(v, "cookie") == [] and hdr(v, "x-a") == ["1"]
+
+
+def test_integration_with_credential_drops_cookie_and_swaps():
+    v = decide(POL, req("dev.azure.com", "GET", [("Cookie", "s=evil"), ("Authorization", basic("", placeholder("azure-devops")))]), SEC, {})
+    assert v.allow and hdr(v, "cookie") == [] and hdr(v, "authorization") == [basic("", "REALPAT")]
