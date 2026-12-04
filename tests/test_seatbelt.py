@@ -97,3 +97,13 @@ def test_run_group_kills_daemonized_children(tmp_path):
     time.sleep(0.1)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def test_run_group_handles_a_stopped_child(tmp_path, monkeypatch):
+    import os
+
+    from agentbox.backends import seatbelt
+    suspended = []
+    monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))  # stands in for stopping ourselves
+    assert seatbelt.run_group(["sh", "-c", "kill -STOP $$; exit 7"], dict(os.environ), tmp_path, grace=0.1) == 7
+    assert suspended == [1]

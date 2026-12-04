@@ -195,10 +195,10 @@ def test_guard_failed_restore_writes_marker_and_next_start_refuses(home, tmp_pat
     (s.project / ".mcp.json").write_text("m")
     real = guard.restore_if_changed
 
-    def failing(path, before, root=None):
-        if path.name == ".mcp.json":
+    def failing(root, rel, before):
+        if rel == ".mcp.json":
             raise OSError("nope")
-        return real(path, before, root)
+        return real(root, rel, before)
     monkeypatch.setattr(guard, "restore_if_changed", failing)
     cli._run_guarded(s, lambda: 0)
     marker = s.state_dir.parent / "restore-failed"
@@ -214,3 +214,15 @@ def test_guard_announces_committed_symlink(tmp_path, capsys):
     cli._run_guarded(s, lambda: 0)
     err = capsys.readouterr().err
     assert ".mcp.json is a symlink; only the link is guarded" in err and "restored" not in err
+
+
+def test_guard_warns_on_change_between_sessions(tmp_path, capsys):
+    s, _ = _guarded(tmp_path)
+    (s.project / ".mcp.json").write_text("a")
+    cli._run_guarded(s, lambda: 0)
+    capsys.readouterr()
+    cli._run_guarded(s, lambda: 0)
+    assert "changed since the last session" not in capsys.readouterr().err
+    (s.project / ".mcp.json").write_text("changed by a leftover process")
+    cli._run_guarded(s, lambda: 0)
+    assert ".mcp.json changed since the last session ended" in capsys.readouterr().err

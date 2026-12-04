@@ -79,18 +79,40 @@ def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str],
     return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port, local_ports), *cmd], env
 
 
+def _foreground(pgid: int) -> None:
+    """Hand the terminal to pgid (no-op without a tty). SIGTTOU is ignored while doing it."""
+    if not os.isatty(0):
+        return
+    old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    try:
+        os.tcsetpgrp(0, pgid)
+    except OSError:
+        pass
+    signal.signal(signal.SIGTTOU, old)
+
+
+def _suspend_self() -> None:
+    os.kill(os.getpid(), signal.SIGSTOP)
+
+
 def run_group(argv: list[str], env: dict[str, str], cwd: Path, grace: float = 1.0) -> int:
     """Run in its own process group (made the terminal's foreground group), then kill the whole group:
-    a daemonized child must not outlive the session and write after the guard ran."""
-    def child():
-        os.setpgid(0, 0)
-        if os.isatty(0):
-            signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-            os.tcsetpgrp(0, os.getpgrp())
-            signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-    p = subprocess.Popen(argv, env=env, cwd=cwd, preexec_fn=child)
+    a daemonized child must not outlive the session and write after the guard ran. Ctrl-Z stops the
+    child's group, not us: we stop too, and continue the group when resumed.
+    shortcut: a child that calls setsid() escapes the group; the guard's fingerprint warning at the next start catches it."""
+    p = subprocess.Popen(argv, env=env, cwd=cwd, process_group=0)
     try:
-        return p.wait()
+        _foreground(p.pid)
+        while True:
+            _, st = os.waitpid(p.pid, os.WUNTRACED)
+            if not os.WIFSTOPPED(st):
+                break
+            _foreground(os.getpgrp())
+            _suspend_self()
+            _foreground(p.pid)
+            os.killpg(p.pid, signal.SIGCONT)
+        p.returncode = os.waitstatus_to_exitcode(st)
+        return p.returncode
     finally:
         for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
             try:
@@ -98,13 +120,7 @@ def run_group(argv: list[str], env: dict[str, str], cwd: Path, grace: float = 1.
             except ProcessLookupError:
                 break
             time.sleep(wait)
-        if os.isatty(0):
-            signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-            try:
-                os.tcsetpgrp(0, os.getpgrp())
-            except OSError:
-                pass
-            signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+        _foreground(os.getpgrp())
 
 
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:

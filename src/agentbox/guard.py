@@ -6,22 +6,15 @@ Nothing here follows a symlink, and the restore never depends on clearing what t
 it renames that aside first.
 """
 import difflib
+import hashlib
 import itertools
 import os
-import shutil
+import secrets
 import stat
-import tempfile
 from pathlib import Path
-from typing import NamedTuple
 
 PROTECTED_PATHS = ("agentbox.nix", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
                    ".github/mcp.json", "opencode.json", ".pi/mcp.json")
-
-
-class Link(NamedTuple):
-    """A committed symlink at the path or one of its parents: only the link itself is guarded."""
-    comp: Path
-    text: str
 
 
 def linked_component(root: Path, rel: str) -> Path | None:
@@ -40,11 +33,13 @@ def plain_file(root: Path, rel: str) -> bool:
 
 
 def _read(path: Path) -> tuple[str, bytes | None]:
-    """(kind, data) without following: kind is missing, file, link (data: link text) or other."""
+    """(kind, data) without following: kind is absent, dir, file, link (data: link text) or other."""
     try:
         st = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
-        return "missing", None
+        return "absent", None
+    if stat.S_ISDIR(st.st_mode):
+        return "dir", None
     if stat.S_ISLNK(st.st_mode):
         return "link", os.readlink(path).encode()
     if not stat.S_ISREG(st.st_mode):
@@ -63,102 +58,139 @@ def snapshot(path: Path) -> bytes | None:
     return data if kind == "file" else None
 
 
-def snapshot_state(root: Path, rel: str) -> "bytes | None | Link":
-    c = linked_component(root, rel)
-    return Link(c, os.readlink(c)) if c else snapshot(root / rel)
+def snapshot_state(root: Path, rel: str) -> list[tuple]:
+    """The start state of every component of root/rel, from the root down, as lstat sees it:
+    ("dir",), ("link", text), ("file", bytes), ("absent",) or ("other",) (unreadable, fifo...).
+    It stops at the first component that is not a dir."""
+    out, p = [], root
+    for part in Path(rel).parts:
+        p = p / part
+        kind, data = _read(p)
+        out.append((kind,) if data is None else (kind, data))
+        if kind != "dir":
+            break
+    return out
 
 
-def _write(dest: Path, data: bytes) -> None:
-    """Unique temp file + rename in the same dir; rename replaces a symlink at dest instead of following it."""
-    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=".agentbox-")
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, dest)
+def fingerprints(root: Path) -> dict[str, str]:
+    return {rel: hashlib.sha256(repr(snapshot_state(root, rel)).encode()).hexdigest() for rel in PROTECTED_PATHS}
+
+
+def _writable(fd: int) -> None:
+    os.fchmod(fd, os.fstat(fd).st_mode | 0o700)  # the sandbox may have made the dir read-only
 
 
 _n = itertools.count()
 
 
-def _aside(p: Path) -> Path:
-    """Rename whatever is at p to a unique sibling; no clearing needed, works for non-empty dirs."""
-    try:
-        os.chmod(p.parent, os.lstat(p.parent).st_mode | 0o700)  # the sandbox may have made the dir read-only
-    except OSError:
-        pass
-    a = p.with_name(f".{p.name}.agentbox-aside-{os.getpid()}-{next(_n)}")
-    os.rename(p, a)
+def _aside(fd: int, name: str) -> str:
+    """Rename what is at name to a unique sibling: works for non-empty dirs and never follows."""
+    _writable(fd)
+    a = f".{name}.agentbox-aside-{os.getpid()}-{next(_n)}"
+    os.rename(name, a, src_dir_fd=fd, dst_dir_fd=fd)
     return a
 
 
-def _delete(p: Path) -> None:
-    if p.is_symlink() or not p.is_dir():
-        p.unlink()
-        return
-    for d, dirs, _ in os.walk(p):  # os.walk does not descend into symlinks
-        os.chmod(d, 0o700)
-        for x in dirs:
-            if not os.path.islink(os.path.join(d, x)):
-                os.chmod(os.path.join(d, x), 0o700)
-    shutil.rmtree(p)
+def _write_at(fd: int, name: str, data: bytes) -> None:
+    """Exclusive temp file + rename inside the dir fd; the rename replaces a symlink at name, never follows it."""
+    _writable(fd)
+    tmp = f".agentbox-{secrets.token_hex(8)}"
+    f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+    with os.fdopen(f, "wb") as fh:
+        fh.write(data)
+    os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
 
 
-def _keep_rejected(path: Path, aside: Path) -> str:
-    """Best effort: the sandbox's version as <path>.rejected. Returns what to tell the user."""
-    kind, data = _read(aside)
-    if kind not in ("file", "link"):
-        return "the sandbox's version was discarded (it was not a regular file)"
-    rej = path.with_name(path.name + ".rejected")
-    if rej.is_dir() and not rej.is_symlink():
-        rej = next(r for r in (path.with_name(f"{path.name}.rejected.{i}") for i in itertools.count(1))
-                   if not os.path.lexists(r))
+def _rm_at(fd: int, name: str) -> None:
+    if not stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode):
+        return os.unlink(name, dir_fd=fd)
+    d = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
     try:
-        _write(rej, data)
+        os.fchmod(d, 0o700)
+        for e in os.listdir(d):
+            _rm_at(d, e)
+    finally:
+        os.close(d)
+    os.rmdir(name, dir_fd=fd)
+
+
+def _kind_at(fd: int, name: str) -> tuple:
+    """Current state of name in the dir fd, same shape as the snapshot."""
+    try:
+        st = os.lstat(name, dir_fd=fd)
+    except (FileNotFoundError, NotADirectoryError):
+        return ("absent",)
+    if stat.S_ISDIR(st.st_mode):
+        return ("dir",)
+    if stat.S_ISLNK(st.st_mode):
+        return ("link", os.readlink(name, dir_fd=fd).encode())
+    if not stat.S_ISREG(st.st_mode):
+        return ("other",)
+    try:
+        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+    except OSError:
+        return ("other",)
+    with os.fdopen(f, "rb") as fh:
+        return ("file", fh.read())
+
+
+def _keep_rejected(fd: int, name: str, aside: str) -> str:
+    """Best effort: the sandbox's version of a file as <name>.rejected. Returns what to tell the user."""
+    cur = _kind_at(fd, aside)
+    if cur[0] not in ("file", "link"):
+        return "the sandbox's version was discarded (it was not a regular file)"
+    rej = name + ".rejected"
+    if _kind_at(fd, rej)[0] == "dir":
+        rej = next(r for r in (f"{name}.rejected.{i}" for i in itertools.count(1)) if _kind_at(fd, r) == ("absent",))
+    try:
+        _write_at(fd, rej, cur[1])
     except OSError as e:
-        return f"the sandbox's version was discarded (could not write {rej.name}: {e})"
-    return f"the sandbox's version is in {rej.name}"
+        return f"the sandbox's version was discarded (could not write {rej}: {e})"
+    return f"the sandbox's version is in {rej}"
 
 
-def restore_if_changed(path: Path, before: "bytes | None | Link", root: Path | None = None) -> bool | str:
-    """Put `before` back (None: remove) if the sandbox changed `path`. False when unchanged, else a note
-    saying what became of the sandbox's version. The restore never waits on the rest: it renames what
-    is there aside first, and keeping/deleting that is best effort.
-    root: the project dir; ancestors of path below it that became symlinks or files are moved aside too."""
-    if isinstance(before, Link):
-        c = before.comp
-        if c.is_symlink() and os.readlink(c) == before.text:
-            return False
-        aside = _aside(c) if os.path.lexists(c) else None
-        c.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(before.text, c)
-        note = "the symlink was restored"
-    else:
-        root = root or path.parent
-        asides = []
-        for d in reversed(path.parents):
-            if d != root and d.is_relative_to(root) and (d.is_symlink() or (os.path.lexists(d) and not d.is_dir())):
-                asides.append(_aside(d))
-        kind, data = ("missing", None) if asides else _read(path)
-        if not asides and (kind == "file" and data == before or kind == "missing" and before is None):
-            return False
-        aside = _aside(path) if kind != "missing" else None
-        if before is not None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _write(path, before)
-        note = _keep_rejected(path, aside) if aside else "the sandbox's change was reverted"
+def restore_if_changed(root: Path, rel: str, before: list[tuple]) -> bool | str:
+    """Walk root/rel with dir fds and put every component whose state differs from `before` back in its
+    start state (a committed symlink is just a state: only the link is restored, nothing is written
+    through it). What the sandbox left is renamed aside first, so the restore never depends on clearing
+    it; keeping the final file as .rejected and deleting the leftovers is best effort.
+    False when nothing differs, else a note on what became of the sandbox's version."""
+    parts, notes, asides, fds = Path(rel).parts, [], [], []
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        fds.append(fd)
+        for i, want in enumerate(before):
+            name, final = parts[i], i == len(parts) - 1
+            cur = _kind_at(fd, name)
+            if want[0] == "other":
+                break  # unreadable at start: left alone
+            if cur != want:
+                aside = _aside(fd, name) if cur[0] != "absent" else None
+                if want[0] == "link":
+                    os.symlink(want[1], name, dir_fd=fd)
+                elif want[0] == "dir":
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                elif want[0] == "file":
+                    _write_at(fd, name, want[1])
+                if aside:
+                    asides.append((fd, aside))
+                    notes.append(_keep_rejected(fd, name, aside) if final else f"{name} was restored")
+                else:
+                    notes.append("the sandbox's change was reverted" if final else f"{name} was restored")
+            if want[0] != "dir" or final:
+                continue
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            fds.append(fd)
         # the path is restored: deleting what was moved aside is best effort
-        for a in asides + ([aside] if aside else []):
+        for d, a in asides:
             try:
-                _delete(a)
+                _rm_at(d, a)
             except OSError as e:
-                note += f" (could not delete {a.name}: {e})"
-        return note
-    if aside is not None:
-        try:
-            _delete(aside)
-        except OSError as e:
-            note += f" (could not delete {aside.name}: {e})"
-    return note
+                notes.append(f"could not delete {a}: {e}")
+    finally:
+        for f in fds:
+            os.close(f)
+    return "; ".join(notes) or False
 
 
 def last_run_diff(record: Path, current: bytes | None) -> str:

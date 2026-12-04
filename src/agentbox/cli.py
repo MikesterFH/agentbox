@@ -1,6 +1,7 @@
 """agentbox command line."""
 import argparse
 import getpass
+import json
 import os
 import shutil
 import sys
@@ -190,16 +191,25 @@ def _run_guarded(s, run) -> int:
         print(f"agentbox: agentbox.nix changed since the last run:\n{diff}", file=sys.stderr)
     guard.remember(record, now)
     before = {rel: guard.snapshot_state(s.project, rel) for rel in guard.PROTECTED_PATHS}
+    fp_file = s.state_dir.parent / "protected.state"
+    if fp_file.exists():  # a process the last session left behind (or you) may have changed them since
+        old = json.loads(fp_file.read_text())
+        for rel, fp in guard.fingerprints(s.project).items():
+            if old.get(rel, fp) != fp:
+                print(f"agentbox: {rel} changed since the last session ended (by you or a process left from it)",
+                      file=sys.stderr)
     for rel, b in before.items():
-        if isinstance(b, guard.Link):
+        if any(c[0] == "link" for c in b):
             print(f"agentbox: {rel} is a symlink; only the link is guarded", file=sys.stderr)
+        elif b[-1][0] == "other":
+            print(f"agentbox: {rel} is not a regular file or unreadable; not guarded", file=sys.stderr)
     try:
         return run()
     finally:
         failed = []
         for rel, b in before.items():
             try:
-                note = guard.restore_if_changed(s.project / rel, b, s.project)
+                note = guard.restore_if_changed(s.project, rel, b)
             except Exception as e:  # keep restoring the other paths
                 failed.append(f"{rel}: {e}")
                 print(f"agentbox: ERROR could not restore {rel}: {e}", file=sys.stderr)
@@ -208,6 +218,7 @@ def _run_guarded(s, run) -> int:
                 print(f"agentbox: the sandbox changed {rel}; restored it; {note}. An edit you made on the "
                       "host during the session is reverted too (it is in the .rejected copy, if one was kept)",
                       file=sys.stderr)
+        fp_file.write_text(json.dumps(guard.fingerprints(s.project)))
         if failed:
             marker = restore_marker(s)
             marker.write_text("\n".join(failed) + "\n")

@@ -1,30 +1,42 @@
 import os
 
-from agentbox.guard import last_run_diff, remember, restore_if_changed, snapshot
+from agentbox.guard import last_run_diff, remember, restore_if_changed, snapshot, snapshot_state
+
+
+def _guard(root, rel, mutate):
+    """Snapshot, let the 'sandbox' mutate, restore; returns the restore note."""
+    before = snapshot_state(root, rel)
+    mutate()
+    return restore_if_changed(root, rel, before)
+
+
+def _proj(tmp_path):
+    p = tmp_path / "p"; p.mkdir()
+    return p
 
 
 def test_restore_changed_file(tmp_path):
-    f = tmp_path / "agentbox.nix"; f.write_bytes(b"b")
-    assert restore_if_changed(f, b"a")
-    assert f.read_bytes() == b"a" and (tmp_path / "agentbox.nix.rejected").read_bytes() == b"b"
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
+    assert _guard(p, "agentbox.nix", lambda: f.write_bytes(b"b"))
+    assert f.read_bytes() == b"a" and (p / "agentbox.nix.rejected").read_bytes() == b"b"
 
 
 def test_remove_new_file(tmp_path):
-    f = tmp_path / "agentbox.nix"; f.write_bytes(b"x")
-    assert restore_if_changed(f, None)
-    assert not f.exists() and (tmp_path / "agentbox.nix.rejected").read_bytes() == b"x"
+    p = _proj(tmp_path); f = p / "agentbox.nix"
+    assert _guard(p, "agentbox.nix", lambda: f.write_bytes(b"x"))
+    assert not f.exists() and (p / "agentbox.nix.rejected").read_bytes() == b"x"
 
 
 def test_restore_deleted_file(tmp_path):
-    f = tmp_path / "agentbox.nix"
-    assert restore_if_changed(f, b"a")
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
+    assert _guard(p, "agentbox.nix", f.unlink)
     assert f.read_bytes() == b"a"
 
 
 def test_unchanged_is_noop(tmp_path):
-    f = tmp_path / "agentbox.nix"; f.write_bytes(b"a")
-    assert restore_if_changed(f, b"a") is False
-    assert not (tmp_path / "agentbox.nix.rejected").exists()
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
+    assert _guard(p, "agentbox.nix", lambda: None) is False
+    assert not (p / "agentbox.nix.rejected").exists()
 
 
 def test_last_run_diff_shows_change(tmp_path):
@@ -37,41 +49,24 @@ def test_last_run_diff_shows_change(tmp_path):
 
 
 def test_symlink_to_host_secret(tmp_path):
-    secret = tmp_path / "secret"; secret.write_bytes(b"HOSTSECRET")
-    proj = tmp_path / "p"; proj.mkdir()
-    f = proj / "agentbox.nix"; f.write_bytes(b"a")
-    f.unlink(); f.symlink_to(secret)
-    assert restore_if_changed(f, b"a", proj)
-    assert not f.is_symlink() and f.read_bytes() == b"a"
-    assert secret.read_bytes() == b"HOSTSECRET"
-    assert b"HOSTSECRET" not in (proj / "agentbox.nix.rejected").read_bytes()
+    host = tmp_path / "host"; host.mkdir(); secret = host / "secret"; secret.write_bytes(b"HOSTSECRET")
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
+
+    def evil():
+        f.unlink(); f.symlink_to(secret)
+    assert _guard(p, "agentbox.nix", evil)
+    assert not f.is_symlink() and f.read_bytes() == b"a" and secret.read_bytes() == b"HOSTSECRET"
+    assert b"HOSTSECRET" not in (p / "agentbox.nix.rejected").read_bytes()
 
 
 def test_rejected_planted_symlink(tmp_path):
     victim = tmp_path / "victim"; victim.write_bytes(b"keep")
-    proj = tmp_path / "p"; proj.mkdir()
-    f = proj / "agentbox.nix"; f.write_bytes(b"b")
-    (proj / "agentbox.nix.rejected").symlink_to(victim)
-    assert restore_if_changed(f, b"a", proj)
-    assert victim.read_bytes() == b"keep"
-    assert (proj / "agentbox.nix.rejected").read_bytes() == b"b"
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
 
-
-def test_parent_dir_replaced_by_symlink(tmp_path):
-    host = tmp_path / "host"; host.mkdir(); (host / "settings.json").write_bytes(b"HOST")
-    proj = tmp_path / "p"; (proj / ".claude").mkdir(parents=True)
-    f = proj / ".claude/settings.json"; f.write_bytes(b"a")
-    (proj / ".claude/settings.json").unlink(); (proj / ".claude").rmdir()
-    (proj / ".claude").symlink_to(host)
-    assert restore_if_changed(f, b"a", proj)
-    assert not (proj / ".claude").is_symlink() and f.read_bytes() == b"a"
-    assert (host / "settings.json").read_bytes() == b"HOST" and not (host / "settings.json.rejected").exists()
-
-
-def test_snapshot_symlink_untrusted(tmp_path):
-    t = tmp_path / "t"; t.write_bytes(b"x")
-    (tmp_path / "l").symlink_to(t)
-    assert snapshot(tmp_path / "l") is None and snapshot(t) == b"x" and snapshot(tmp_path / "no") is None
+    def evil():
+        f.write_bytes(b"b"); (p / "agentbox.nix.rejected").symlink_to(victim)
+    assert _guard(p, "agentbox.nix", evil)
+    assert victim.read_bytes() == b"keep" and (p / "agentbox.nix.rejected").read_bytes() == b"b"
 
 
 def _evil_dir(d):
@@ -81,65 +76,126 @@ def _evil_dir(d):
 
 
 def test_rejected_planted_as_nonempty_dir(tmp_path):
-    f = tmp_path / "agentbox.nix"; f.write_bytes(b"evil")
-    _evil_dir(tmp_path / "agentbox.nix.rejected")
-    assert restore_if_changed(f, None, tmp_path)
+    p = _proj(tmp_path); f = p / "agentbox.nix"
+
+    def evil():
+        f.write_bytes(b"evil"); _evil_dir(p / "agentbox.nix.rejected")
+    assert _guard(p, "agentbox.nix", evil)
     assert not f.exists()
 
 
 def test_path_replaced_by_dir_with_readonly_subdir(tmp_path):
-    f = tmp_path / "agentbox.nix"
-    _evil_dir(f)
-    msg = restore_if_changed(f, b"a", tmp_path)
-    assert f.read_bytes() == b"a" and "discarded" in msg
-    assert not [p for p in tmp_path.iterdir() if "aside" in p.name]
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
+
+    def evil():
+        f.unlink(); _evil_dir(f)
+    note = _guard(p, "agentbox.nix", evil)
+    assert f.read_bytes() == b"a" and "discarded" in note
+    assert not [x for x in p.iterdir() if "aside" in x.name]
 
 
 def test_parent_replaced_by_file(tmp_path):
-    (tmp_path / ".claude").write_text("not a dir")
-    f = tmp_path / ".claude/settings.json"
-    assert restore_if_changed(f, b"a", tmp_path)
+    p = _proj(tmp_path); (p / ".claude").mkdir(); f = p / ".claude/settings.json"; f.write_bytes(b"a")
+
+    def evil():
+        f.unlink(); (p / ".claude").rmdir(); (p / ".claude").write_text("not a dir")
+    assert _guard(p, ".claude/settings.json", evil)
     assert f.read_bytes() == b"a"
 
 
-def test_rejected_message_only_when_written(tmp_path):
-    f = tmp_path / "agentbox.nix"; f.write_bytes(b"b")
-    assert "agentbox.nix.rejected" in restore_if_changed(f, b"a", tmp_path)
+def test_parent_replaced_by_symlink_to_host_leaves_host_alone(tmp_path):
+    host = tmp_path / "host"; host.mkdir(); (host / "settings.json").write_bytes(b"HOST")
+    p = _proj(tmp_path); (p / ".claude").mkdir(); f = p / ".claude/settings.json"; f.write_bytes(b"a")
+
+    def evil():
+        f.unlink(); (p / ".claude").rmdir(); (p / ".claude").symlink_to(host)
+    assert _guard(p, ".claude/settings.json", evil)
+    assert not (p / ".claude").is_symlink() and f.read_bytes() == b"a"
+    assert [x.name for x in host.iterdir()] == ["settings.json"] and (host / "settings.json").read_bytes() == b"HOST"
+
+
+def test_planted_parent_symlink_over_missing_dir(tmp_path):
+    host = tmp_path / "host"; host.mkdir(); (host / "settings.json").write_bytes(b"HOST")
+    p = _proj(tmp_path)
+    assert _guard(p, ".claude/settings.json", lambda: (p / ".claude").symlink_to(host))
+    assert not (p / ".claude").exists() and (host / "settings.json").read_bytes() == b"HOST"
+
+
+def test_equal_link_text_under_planted_parent_link(tmp_path):
+    # committed: .github/mcp.json -> m.json (a dir); the sandbox plants .github -> x/evil holding an equal link
+    p = _proj(tmp_path); (p / ".github").mkdir(); (p / ".github/mcp.json").symlink_to("m.json")
+    (p / "x/evil").mkdir(parents=True); 
+
+    def evil():
+        (p / ".github/mcp.json").unlink(); (p / ".github").rmdir()
+        (p / "x/evil/mcp.json").symlink_to("m.json"); (p / ".github").symlink_to("x/evil")
+    assert _guard(p, ".github/mcp.json", evil)
+    assert not (p / ".github").is_symlink() and os.readlink(p / ".github/mcp.json") == "m.json"
 
 
 def test_committed_symlink_left_alone(tmp_path):
-    from agentbox.guard import snapshot_state
-    (tmp_path / "config").mkdir(); (tmp_path / "config/mcp.json").write_text("{}")
-    (tmp_path / ".mcp.json").symlink_to("config/mcp.json")
-    before = snapshot_state(tmp_path, ".mcp.json")
-    assert restore_if_changed(tmp_path / ".mcp.json", before, tmp_path) is False
-    (tmp_path / "config/mcp.json").write_text("changed target content is not guarded")
-    assert restore_if_changed(tmp_path / ".mcp.json", before, tmp_path) is False
-    assert (tmp_path / ".mcp.json").is_symlink()
+    p = _proj(tmp_path); (p / "config").mkdir(); (p / "config/mcp.json").write_text("{}")
+    (p / ".mcp.json").symlink_to("config/mcp.json")
+    assert _guard(p, ".mcp.json", lambda: (p / "config/mcp.json").write_text("target not guarded")) is False
+    assert (p / ".mcp.json").is_symlink()
 
 
 def test_retargeted_link_restored(tmp_path):
-    from agentbox.guard import snapshot_state
-    (tmp_path / ".mcp.json").symlink_to("config/mcp.json")
-    before = snapshot_state(tmp_path, ".mcp.json")
-    (tmp_path / ".mcp.json").unlink(); (tmp_path / ".mcp.json").symlink_to("/etc/passwd")
-    assert restore_if_changed(tmp_path / ".mcp.json", before, tmp_path)
-    assert os.readlink(tmp_path / ".mcp.json") == "config/mcp.json"
+    p = _proj(tmp_path); (p / ".mcp.json").symlink_to("config/mcp.json")
+
+    def evil():
+        (p / ".mcp.json").unlink(); (p / ".mcp.json").symlink_to("/etc/passwd")
+    assert _guard(p, ".mcp.json", evil)
+    assert os.readlink(p / ".mcp.json") == "config/mcp.json"
 
 
-def test_symlinked_parent_committed(tmp_path):
-    from agentbox.guard import snapshot_state
-    (tmp_path / "shared/.claude").mkdir(parents=True)
-    (tmp_path / "shared/.claude/settings.json").write_text("{}")
-    (tmp_path / ".claude").symlink_to("shared/.claude")
-    f = tmp_path / ".claude/settings.json"
-    before = snapshot_state(tmp_path, ".claude/settings.json")
-    assert restore_if_changed(f, before, tmp_path) is False
-    (tmp_path / ".claude").unlink(); (tmp_path / ".claude").symlink_to("/tmp")
-    assert restore_if_changed(f, before, tmp_path)
-    assert os.readlink(tmp_path / ".claude") == "shared/.claude"
+def test_symlinked_parent_committed_and_host_untouched(tmp_path):
+    host = tmp_path / "host"; host.mkdir(); (host / "settings.json").write_bytes(b"HOST")
+    p = _proj(tmp_path); (p / "shared/.claude").mkdir(parents=True)
+    (p / "shared/.claude/settings.json").write_text("{}")
+    (p / ".claude").symlink_to("shared/.claude")
+    assert _guard(p, ".claude/settings.json", lambda: None) is False
+
+    def evil():
+        (p / ".claude").unlink(); (p / ".claude").symlink_to(host)
+    assert _guard(p, ".claude/settings.json", evil)
+    assert os.readlink(p / ".claude") == "shared/.claude" and (host / "settings.json").read_bytes() == b"HOST"
+
+
+def test_dir_at_protected_path_is_not_deleted_on_benign_run(tmp_path):
+    p = _proj(tmp_path); (p / "agentbox.nix").mkdir(); (p / "agentbox.nix/keep").write_text("k")
+    assert _guard(p, "agentbox.nix", lambda: None) is False
+    assert (p / "agentbox.nix/keep").read_text() == "k"
+
+
+def test_unreadable_file_left_alone(tmp_path):
+    p = _proj(tmp_path); f = p / ".mcp.json"; f.write_text("a"); f.chmod(0)
+    try:
+        if os.access(f, os.R_OK):
+            return  # running as root
+        assert _guard(p, ".mcp.json", lambda: None) is False and f.exists()
+    finally:
+        f.chmod(0o644)
+
+
+def test_readonly_parent_dir_is_fixed_for_restore(tmp_path):
+    p = _proj(tmp_path); (p / ".claude").mkdir(); f = p / ".claude/settings.json"; f.write_bytes(b"a")
+
+    def evil():
+        f.write_bytes(b"b"); (p / ".claude").chmod(0o500)
+    try:
+        assert _guard(p, ".claude/settings.json", evil)
+        assert f.read_bytes() == b"a"
+    finally:
+        (p / ".claude").chmod(0o755)
 
 
 def test_record_decoded_with_replace(tmp_path):
     rec = tmp_path / "r"; rec.write_bytes(b"\xff\xfe\n")
     assert last_run_diff(rec, b"x\n")
+
+
+def test_snapshot_symlink_untrusted(tmp_path):
+    t = tmp_path / "t"; t.write_bytes(b"x")
+    (tmp_path / "l").symlink_to(t)
+    assert snapshot(tmp_path / "l") is None and snapshot(t) == b"x" and snapshot(tmp_path / "no") is None
