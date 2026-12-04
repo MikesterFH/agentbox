@@ -47,7 +47,7 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
                      "XDG_CACHE_HOME": "/cache/xdg", "UV_PYTHON_INSTALL_DIR": "/cache/uv-python"}
         if not cache_writable:
             cache_env |= {"npm_config_offline": "true", "UV_OFFLINE": "1"}
-    env = {"PATH": sandbox_path(session), **sandbox_env(session), **cache_env}
+    env = {**sandbox_env(session), "PATH": sandbox_path(session), **cache_env}
     for k, v in env.items():
         a += ["--setenv", k, v]
     return a + ["bash", "-c", INNER, "_", *cmd]

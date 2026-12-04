@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .config import Session
-from .harness import NEUTRALISE, home_files_for
+from .harness import NEUTRALISE, NEUTRALISE_KEYS, home_files_for
 from .secrets import config_dir, ensure_ca
 
 
@@ -90,6 +90,46 @@ def neutralise(state: Path, paths: tuple[str, ...]) -> None:
             os.close(d)
 
 
+def neutralise_keys(state: Path, files: dict[str, tuple[str, ...]]) -> None:
+    """Drop the given keys from JSON files in the home. A symlink, unparsable or non-object file is removed;
+    the rewrite goes through a new file renamed into place, so nothing the sandbox planted is followed."""
+    for rel, keys in files.items():
+        d = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            *parents, name = Path(rel).parts
+            try:
+                for part in parents:
+                    nd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+                    os.close(d)
+                    d = nd
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=d)
+            except FileNotFoundError:
+                continue
+            except OSError:  # a symlink (or a non-directory parent): remove the link itself
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=d)
+                continue
+            with os.fdopen(fd) as f:
+                try:
+                    data = json.load(f)
+                except ValueError:
+                    data = None
+            if not isinstance(data, dict):
+                os.unlink(name, dir_fd=d)
+            elif any(k in data for k in keys):
+                for k in keys:
+                    data.pop(k, None)
+                tmp = f".{name}.agentbox-tmp"
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp, dir_fd=d)
+                nfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=d)
+                with os.fdopen(nfd, "w") as f:
+                    json.dump(data, f)
+                os.rename(tmp, name, src_dir_fd=d, dst_dir_fd=d)
+        finally:
+            os.close(d)
+
+
 @contextlib.contextmanager
 def session_lock(session: Session):
     session.state_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -147,6 +187,7 @@ def run_session(session: Session, cmd: list[str], launch,
 def _run_locked(session, cmd, launch, providers, mode) -> int:
     session.state_dir.mkdir(parents=True, exist_ok=True)
     neutralise(session.state_dir, NEUTRALISE[session.harness.name])
+    neutralise_keys(session.state_dir, NEUTRALISE_KEYS[session.harness.name])
     # The harness's own files (placeholder credentials) win over the seed.
     write_home_files(session.state_dir, {**seed_files(session.home_seed),
                                          **home_files_for(session.harness, session.litellm)})

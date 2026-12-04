@@ -11,9 +11,10 @@ def sandbox_env(session: Session, home: str = "/home/agent", ca: str = "/run/age
     home/ca/port differ only where the sandbox sees host paths and the host's loopback (seatbelt)."""
     proxy = f"http://127.0.0.1:{port}"
     return {
+        **runtime_env(session),  # the build's env first: what agentbox sets below wins
         "HOME": home, "TERM": os.environ.get("TERM", "xterm-256color"),
         "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "http_proxy": proxy,
         "NODE_USE_ENV_PROXY": "1",
         "NODE_EXTRA_CA_CERTS": ca, "SSL_CERT_FILE": ca,
-        **session.harness.env, **runtime_env(session),
+        **session.harness.env,
     }

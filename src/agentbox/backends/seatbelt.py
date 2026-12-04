@@ -69,8 +69,8 @@ def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str],
     """argv and the complete (cleared) environment for one sandboxed command."""
     home, project, state = Path.home().resolve(), session.project.resolve(), session.state_dir.resolve()
     ca = Path(ca_cert).resolve()
-    env = {"PATH": sandbox_path(session), "TMPDIR": str(state / ".tmp"),
-           **sandbox_env(session, home=str(state), ca=str(ca), port=port)}
+    env = {**sandbox_env(session, home=str(state), ca=str(ca), port=port),
+           "PATH": sandbox_path(session), "TMPDIR": str(state / ".tmp")}
     return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port, local_ports), *cmd], env
 
 

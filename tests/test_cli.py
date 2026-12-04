@@ -120,5 +120,22 @@ def test_missing_login_warns_and_starts(home, monkeypatch, capsys):
     assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) == 0
     err = capsys.readouterr().err
     assert "integration ado has no login; run agentbox login ado" in err
-    assert "integration ado from" in err and "wix" in err and "skipped" in err
+    assert "agentbox.nix: integrations ado" in err and "wix" in err and "skipped" in err
     assert started and started[0][0].build is not None and started[0][0].mode == "registries"
+
+
+def test_warnings_only_for_enabled_integrations_and_project_summary(home, monkeypatch, capsys):
+    from agentbox import secrets
+    secrets.store("anthropic", "sk-ant-oat01-REAL")
+    other = {**ADO, "name": "wix"}
+    _stub_build(monkeypatch, [ADO, other], skipped=["wix"])
+    cli_b = __import__("agentbox.config_eval", fromlist=["x"]).build  # the stub, to extend its project
+    b = cli_b()
+    b.project = {"integrations": {"ado": {}, "wix": {}}, "network": {"mode": "strict", "hosts": ["api.nuget.org"]}}
+    monkeypatch.setattr("agentbox.config_eval.build", lambda *a, **k: b)
+    (home / "p").mkdir()
+    monkeypatch.setattr("agentbox.session.run_session", lambda *a, **k: 0)
+    assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) == 0
+    err = capsys.readouterr().err
+    assert "integration ado has no login" in err and "integration wix has no login" not in err
+    assert "api.nuget.org" in err and "mode strict" in err

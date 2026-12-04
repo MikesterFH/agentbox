@@ -51,12 +51,20 @@ def home_files_for(h: Harness, litellm: dict | None) -> dict[str, str]:
 
 # Where each harness keeps what `mcp add` / `plugin install` inside the sandbox would write
 # (home-relative; a file or a whole directory). Removed at every session start.
-# shortcut: whole files only; the spec's key-level removals (claude settings.json enabledPlugins etc.) are not done.
 NEUTRALISE: dict[str, tuple[str, ...]] = {
     "claude-code": (".claude/plugins",),
     "copilot": (".copilot/mcp-config.json", ".copilot/installed-plugins", ".cache/copilot/marketplaces"),
-    "opencode": (".config/opencode/opencode.json", ".cache/opencode/npm"),
+    # the whole dir: opencode also loads opencode.jsonc, config.json and plugin(s)/ from it (the seed is written after)
+    "opencode": (".config/opencode", ".cache/opencode/npm"),
     "pi": (".pi/agent/mcp.json", ".pi/agent/npm", ".pi/agent/git", ".pi/agent/extensions"),
+}
+# JSON files that also hold harness state: only these keys are dropped (file path -> keys).
+NEUTRALISE_KEYS: dict[str, dict[str, tuple[str, ...]]] = {
+    "claude-code": {".claude/settings.json": ("enabledPlugins", "extraKnownMarketplaces"),
+                    ".claude.json": ("mcpServers",)},
+    "copilot": {".copilot/config.json": ("installedPlugins",), ".copilot/settings.json": ("enabledPlugins",)},
+    "opencode": {},
+    "pi": {".pi/agent/settings.json": ("packages",)},
 }
 
 

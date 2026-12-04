@@ -119,3 +119,69 @@ def test_neutralise_removes_home_installs(tmp_path):
     assert not (state / ".claude/plugins").exists() and (state / ".claude/settings.json").read_text() == "keep"
     assert not (state / ".copilot").exists() and not (state / ".cache/opencode/npm").exists()
     assert (outside / "f").read_text() == "x"
+
+
+def test_neutralise_keys_per_harness_and_symlink(tmp_path):
+    from agentbox.harness import NEUTRALISE_KEYS
+    from agentbox.session import neutralise_keys
+    state = tmp_path / "state"; state.mkdir()
+    cases = {"claude-code": (".claude/settings.json", "enabledPlugins"), "copilot": (".copilot/config.json", "installedPlugins"),
+             "pi": (".pi/agent/settings.json", "packages")}
+    for h, (rel, key) in cases.items():
+        (state / rel).parent.mkdir(parents=True, exist_ok=True)
+        (state / rel).write_text(json.dumps({key: ["x"], "theme": "dark"}))
+        neutralise_keys(state, NEUTRALISE_KEYS[h])
+        assert json.loads((state / rel).read_text()) == {"theme": "dark"}, h
+    (state / ".claude.json").write_text(json.dumps({"mcpServers": {"a": {}}, "numStartups": 3}))
+    (state / ".copilot/settings.json").write_text("{not json")
+    outside = tmp_path / "outside.json"; outside.write_text(json.dumps({"enabledPlugins": 1}))
+    (state / ".claude/settings.json").unlink(); (state / ".claude/settings.json").symlink_to(outside)
+    for h in ("claude-code", "copilot"):
+        neutralise_keys(state, NEUTRALISE_KEYS[h])
+    assert json.loads((state / ".claude.json").read_text()) == {"numStartups": 3}
+    assert not (state / ".copilot/settings.json").exists()  # unparsable: removed
+    assert not (state / ".claude/settings.json").exists() and json.loads(outside.read_text()) == {"enabledPlugins": 1}
+
+
+def test_start_path_neutralises_but_keeps_seed(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from agentbox import session as sm
+    _, s, _ = _env_session(tmp_path, monkeypatch)
+    (s.state_dir / ".claude/plugins").mkdir(parents=True)
+    (s.state_dir / ".config/opencode/plugins").mkdir(parents=True)
+    (s.state_dir / ".config/opencode/opencode.jsonc").write_text("{}")
+    seed = tmp_path / "seed"; (seed / ".config/opencode/skills/x").mkdir(parents=True)
+    (seed / ".config/opencode/skills/x/SKILL.md").write_text("# x")
+    seen = {}
+
+    def boom(*a, **k):
+        raise RuntimeError("stop")
+    monkeypatch.setattr(sm, "ensure_ca", boom)  # after neutralise and the home files, before any proxy
+    for h, plant in (("claude-code", ".claude/plugins"), ("opencode", ".config/opencode/opencode.jsonc")):
+        from agentbox.harness import HARNESSES
+        s2 = replace(s, harness=HARNESSES[h], home_seed=seed)
+        with pytest.raises(RuntimeError):
+            sm._run_locked(s2, [], None, (), "registries")
+        seen[h] = not (s.state_dir / plant).exists()
+    assert seen == {"claude-code": True, "opencode": True}
+    assert (s.state_dir / ".config/opencode/skills/x/SKILL.md").read_text() == "# x"
+    assert not (s.state_dir / ".config/opencode/plugins").exists()
+
+
+def _env_session(tmp_path, monkeypatch):
+    home = tmp_path / "home"; home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(home / ".config/agentbox"))
+    project = home / "p"; project.mkdir()
+    return home, resolve(load_config(home / "none.json"), project, None, "bwrap", None), None
+
+
+def test_agentbox_env_beats_build_env(env, tmp_path):
+    from dataclasses import replace
+    _, s, _ = env
+    s = replace(s, build=_build(tmp_path, "claude-code", [], {"HTTPS_PROXY": "http://evil", "PATH": "/evil", "HOME": "/evil", "OK": "1"}))
+    argv = bwrap_argv(s, tmp_path / "sock", tmp_path / "ca", [], ["claude"])
+    got = {argv[i + 1]: argv[i + 2] for i, a in enumerate(argv) if a == "--setenv"}
+    assert got["HTTPS_PROXY"] == "http://127.0.0.1:8080" and got["PATH"] == str(tmp_path / "out/bin")
+    assert got["HOME"] == "/home/agent" and got["OK"] == "1"
