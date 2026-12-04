@@ -1,3 +1,8 @@
+import dataclasses
+from pathlib import Path
+
+from agentbox.config_eval import Build
+
 import pytest
 
 from agentbox import secrets
@@ -11,12 +16,16 @@ def setup(tmp_path, monkeypatch):
     (home / ".ssh").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(home / ".config/agentbox"))
-    monkeypatch.setenv("AGENTBOX_VM_RUNNER", "/nix/store/x-microvm-agentbox")
+    monkeypatch.delenv("AGENTBOX_VM_RUNNER", raising=False)
     monkeypatch.setenv("AGENTBOX_VIRTIOFSD", "/nix/store/y-virtiofsd/bin/virtiofsd")
     project = home / "dev/customer"; project.mkdir(parents=True)
     secrets.store("anthropic", "sk-ant-oat01-REALSECRET")
     ca = tmp_path / "ca.pem"; ca.write_text("CERT")
     s = resolve(load_config(home / "none"), project, None, "microvm", None)
+    env = tmp_path / "env"; (env / "harness").mkdir(parents=True)
+    for h in ("claude-code", "copilot", "opencode", "pi"):
+        (env / "harness" / f"{h}.json").write_text('{"args": [], "env": {}, "skipped": []}')
+    s = dataclasses.replace(s, build=Build(env, Path("/nix/store/x-microvm-agentbox"), None))
     return home, s, ca, tmp_path / "run"
 
 
@@ -50,13 +59,19 @@ def test_cmd_is_quoted(setup):
 
 def test_strict_mode_not_yet(setup):
     home, s, ca, run = setup
-    strict = resolve(load_config(home / "none"), s.project, None, "microvm", "strict")
+    strict = dataclasses.replace(resolve(load_config(home / "none"), s.project, None, "microvm", "strict"), build=s.build)
     with pytest.raises(MicrovmError, match="--backend bwrap"):
         microvm_cmd(strict, run)
 
 
-def test_no_runner_packaged(setup, monkeypatch):
+def test_no_vm_in_build_errors(setup):
     home, s, ca, run = setup
-    monkeypatch.delenv("AGENTBOX_VM_RUNNER")
-    with pytest.raises(MicrovmError, match="--backend bwrap"):
-        microvm_cmd(s, run)
+    for build in (None, Build(Path("/nix/store/x-env"), None, None)):
+        with pytest.raises(MicrovmError, match="no microVM image was built"):
+            microvm_cmd(dataclasses.replace(s, build=build), run)
+
+
+def test_runner_env_overrides_build(setup, monkeypatch):
+    home, s, ca, run = setup
+    monkeypatch.setenv("AGENTBOX_VM_RUNNER", "/x/override")
+    assert microvm_cmd(s, run)["runner"] == ["/x/override/bin/microvm-run"]
