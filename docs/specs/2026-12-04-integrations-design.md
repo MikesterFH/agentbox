@@ -260,12 +260,12 @@ the effective config of a later `run`. The only file at risk is
 `<project>/agentbox.nix` (the project is writable at `/work`); everything
 else lives in the store or on the host. My call:
 
-- The path `<project>/agentbox.nix` is read-only inside the sandbox whether
-  or not the file exists: bwrap binds it read-only (or a read-only empty
-  placeholder when it does not exist, so it cannot be created); seatbelt
-  denies `file-write*` on that literal path; microvm runs the session as an
-  unprivileged user (today it runs as root in the guest) and binds the path
-  read-only in the guest.
+- The path `<project>/agentbox.nix` is read-only inside the sandbox where
+  that is cheap: bwrap binds an existing file read-only (binding a
+  placeholder for a missing file would create it on the host), seatbelt
+  denies `file-write*` on that literal path, existing or not. The microVM
+  relies on the backstop alone for now (its session runs as root in the
+  guest; an unprivileged session user is the upgrade if needed).
 - Backstop for every backend: agentbox hashes the file (or its absence) at
   session start and again after the sandbox exits. A difference means the
   sandbox wrote it: agentbox restores the start state, keeps the sandbox's
