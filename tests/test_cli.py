@@ -265,3 +265,19 @@ def test_strict_microvm_rejected_before_build(tmp_path, monkeypatch):
     monkeypatch.setattr(config_eval, "build", lambda *a, **k: (_ for _ in ()).throw(AssertionError("built")))
     (tmp_path / "p").mkdir()
     assert cli.main(["shell", "--backend", "microvm", "--mode", "strict", str(tmp_path / "p"), "--", "true"]) == 2
+
+
+def test_build_command_builds_without_a_session(tmp_path, monkeypatch, capsys):
+    from agentbox import cli, config_eval
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
+    from pathlib import Path
+    seen = {}
+    def fake(project, backend, mode, root=None):
+        seen.update(backend=backend, root=root)
+        return config_eval.Build(Path("/nix/store/e"), Path("/nix/store/vm"), None)
+    monkeypatch.setattr(config_eval, "build", fake)
+    (tmp_path / "p").mkdir()
+    assert cli.main(["build", "--backend", "microvm", str(tmp_path / "p")]) == 0
+    assert seen["backend"] == "microvm" and seen["root"] is not None
+    assert capsys.readouterr().out.strip() == "/nix/store/vm"

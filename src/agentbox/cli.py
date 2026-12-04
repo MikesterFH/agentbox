@@ -49,6 +49,7 @@ def _parser():
     sh = sub.add_parser("shell", help="a shell (or CMD after --) with the same isolation")
     _session_flags(sh)
     sh.add_argument("cmd", nargs=argparse.REMAINDER)
+    _session_flags(sub.add_parser("build", help="only build DIR's session image (no session), e.g. to warm the store"))
     pf = sub.add_parser("prefetch", help="strict mode: fill DIR's dependency cache")
     pf.add_argument("dir", nargs="?", default=".")
     lg = sub.add_parser("login", help="store a real credential on this host (read from stdin)")
@@ -259,11 +260,25 @@ def _launch(s, cmd, providers) -> int:
     return run_session(s, cmd, microvm.launch, providers=providers)
 
 
+def _build_only(args) -> int:
+    from . import config_eval
+    cfg = load_config(default_config_path())
+    try:
+        s = resolve(cfg, Path(args.dir), args.harness, args.backend, args.mode)
+        b = config_eval.build(s.project, s.backend, cfg.default_mode, root=s.state_dir.parent)
+    except (ValueError, config_eval.ConfigError) as e:
+        return _err(str(e))
+    print(b.vm or b.out)
+    return 0
+
+
 def main(argv=None) -> int:
     install_signal_handlers()
     args = _parser().parse_args(argv)
     if args.command == "login":
         return _login(args.provider, args.dir)
+    if args.command == "build":
+        return _build_only(args)
     if args.command == "doctor":
         return _doctor()
     if args.command == "prefetch":

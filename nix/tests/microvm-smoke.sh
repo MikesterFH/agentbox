@@ -22,8 +22,8 @@ mkdir -p "$XDG_RUNTIME_DIR"
 export HOME=$t/home AGENTBOX_CONFIG_DIR=$t/home/.config/agentbox AGENTBOX_UPSTREAM_CA=$t/ca.pem
 mkdir -p "$HOME/proj" && cp "$here/isolation-checks.sh" "$HOME/proj/checks.sh"
 echo sk-ant-oat01-DUMMYREAL | "$agentbox" login anthropic
-# Build the guest image outside the timed run (NixOS eval + erofs build), nix errors visible.
-"$agentbox" shell --backend microvm "$HOME/proj" -- true </dev/null || { echo "FAIL: image build or first boot"; exit 1; }
+# Build the guest image (NixOS eval + erofs build) outside the timed run; builds only, never boots.
+"$agentbox" build --backend microvm "$HOME/proj" || { echo "FAIL: image build"; exit 1; }
 # script(1) gives the VM's serial console a terminal; the whole console lands in console.log.
 cmd="$(printf '%q ' "$agentbox" shell --backend microvm "$HOME/proj" -- bash checks.sh)"
 timeout --kill-after=30 600 script -qefc "$cmd" "$t/console.log" </dev/null >/dev/null 2>&1 || echo "agentbox exited with $?"
