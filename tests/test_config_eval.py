@@ -154,8 +154,8 @@ def test_nix_path_not_readable(tmp_path, monkeypatch):
 @needs_nix
 def test_eval_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(config_eval, "EVAL_TIMEOUT", 2)
-    (tmp_path / "agentbox.nix").write_text("{ ... }: let f = x: f (x + 1); in { x = f 0; }")
-    with pytest.raises(ConfigError, match="agentbox.nix"):
+    (tmp_path / "agentbox.nix").write_text("{ ... }: { x = builtins.genList (x: x) 100000000; }")
+    with pytest.raises(ConfigError, match="took longer than 2s"):
         eval_project(tmp_path)
 
 
