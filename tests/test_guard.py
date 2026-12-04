@@ -235,3 +235,37 @@ def test_huge_file_is_rejected_without_keeping_bytes(tmp_path):
     p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
     note = _guard(p, "agentbox.nix", lambda: f.write_bytes(b"x" * (2 << 20)))
     assert f.read_bytes() == b"a" and "discarded" in note and not (p / "agentbox.nix.rejected").exists()
+
+
+def test_inaccessible_dir_gets_exactly_0700(tmp_path):
+    p = _proj(tmp_path); (p / ".claude").mkdir(); f = p / ".claude/settings.json"; f.write_bytes(b"a")
+
+    def evil():
+        f.write_bytes(b"b"); (p / ".claude").chmod(0o077)  # no owner access; mode | 0o700 would be 0o777
+    assert _guard(p, ".claude/settings.json", evil)
+    assert (p / ".claude").stat().st_mode & 0o777 == 0o700
+
+
+def test_dir_replacing_committed_link_is_kept_as_rejected(tmp_path):
+    p = _proj(tmp_path); (p / "shared/.claude").mkdir(parents=True)
+    (p / ".claude").symlink_to("shared/.claude")
+    (p / ".claude.rejected").mkdir()
+
+    def evil():
+        (p / ".claude").unlink(); (p / ".claude").mkdir(); (p / ".claude/x").write_text("sandbox")
+    note = _guard(p, ".claude/settings.json", evil)
+    assert os.readlink(p / ".claude") == "shared/.claude"
+    assert (p / ".claude.rejected.1/x").read_text() == "sandbox" and ".claude.rejected.1" in note
+    assert not [x for x in p.iterdir() if "aside" in x.name]
+
+
+def test_huge_file_not_hashed_when_size_differs(tmp_path, monkeypatch):
+    import hashlib
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
+    before = snapshot_state(p, "agentbox.nix")
+    with open(f, "wb") as fh:
+        fh.truncate(8 << 30)  # sparse
+    called = []
+    real = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *a: called.append(1) or real(*a))
+    assert restore_if_changed(p, "agentbox.nix", before) and not called

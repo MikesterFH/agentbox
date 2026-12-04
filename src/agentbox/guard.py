@@ -46,6 +46,8 @@ def _state(path, dir_fd: int | None = None) -> tuple:
             return ("link", os.readlink(path, dir_fd=dir_fd).encode())
         if not stat.S_ISREG(st.st_mode):
             return ("other",)
+        if st.st_size > CAP:  # never equal to a start state (those fit CAP): no need to read it all
+            return ("file", f"large-{st.st_size}", None)
         h, buf, n = hashlib.sha256(), [], 0
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd), "rb") as f:
             while chunk := f.read(1 << 16):
@@ -116,8 +118,7 @@ def _write_at(fd: int, name: str, data: bytes) -> None:
 
 
 def _open_dir(fd: int, name: str) -> int:
-    """Open a real dir below fd; one the sandbox made inaccessible gets u+rwx first (we own it).
-    shortcut: chmod by name after the lstat, not by fd: only a leftover process could race it."""
+    """Open a real dir below fd; one the sandbox made inaccessible gets a fixed 0o700 first (we own it)."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         return os.open(name, flags, dir_fd=fd)
@@ -125,7 +126,13 @@ def _open_dir(fd: int, name: str) -> int:
         st = os.lstat(name, dir_fd=fd)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
             raise
-        os.chmod(name, st.st_mode | 0o700, dir_fd=fd)
+        if os.chmod in os.supports_follow_symlinks:
+            os.chmod(name, 0o700, dir_fd=fd, follow_symlinks=False)
+        else:  # Linux has no lchmod: chmod, then give up if it was not the dir we looked at
+            os.chmod(name, 0o700, dir_fd=fd)
+            again = os.lstat(name, dir_fd=fd)
+            if (again.st_ino, again.st_dev) != (st.st_ino, st.st_dev) or not stat.S_ISDIR(again.st_mode):
+                raise PermissionError(f"{name} changed while it was made accessible")
         return os.open(name, flags, dir_fd=fd)
 
 
@@ -159,6 +166,17 @@ def _keep_rejected(fd: int, name: str, aside: str) -> str:
     return f"the sandbox's version is in {rej}"
 
 
+def _keep_dir(fd: int, name: str, aside: str) -> str | None:
+    """A dir the sandbox put where a committed link was: keep it as <name>.rejected[.n]."""
+    rej = next(r for r in itertools.chain([f"{name}.rejected"], (f"{name}.rejected.{i}" for i in itertools.count(1)))
+               if _state(r, fd) == ("absent",))
+    try:
+        os.rename(aside, rej, src_dir_fd=fd, dst_dir_fd=fd)
+    except OSError:
+        return None
+    return f"{name} was restored; the sandbox's dir is kept as {rej}"
+
+
 def restore_if_changed(root: Path, rel: str, before: list[tuple]) -> bool | str:
     """Walk root/rel with dir fds and put every component whose state differs from `before` back in its
     start state (a committed symlink is just a state: only the link is restored, nothing is written
@@ -187,7 +205,10 @@ def restore_if_changed(root: Path, rel: str, before: list[tuple]) -> bool | str:
                     os.mkdir(name, 0o755, dir_fd=fd)
                 elif want[0] == "file":
                     _write_at(fd, name, want[2])
-                if aside:
+                kept = _keep_dir(fd, name, aside) if aside and not final and cur == ("dir",) else None
+                if kept:
+                    notes.append(kept)
+                elif aside:
                     asides.append((fd, aside))
                     notes.append(_keep_rejected(fd, name, aside) if final else f"{name} was restored")
                 else:
