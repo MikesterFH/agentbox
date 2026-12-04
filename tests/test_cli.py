@@ -29,6 +29,7 @@ def test_microvm_without_kvm_names_bwrap(home, monkeypatch, capsys):
 
 
 def test_login_unknown_provider(capsys, monkeypatch):
+    _stub_build(monkeypatch, [])
     monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
     assert cli.main(["login", "openai"]) != 0
     assert "anthropic, github-copilot" in capsys.readouterr().err
@@ -51,3 +52,34 @@ def test_doctor(home, capsys):
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "bwrap" in out and "anthropic" in out
+
+
+def _stub_build(monkeypatch, integrations):
+    class B:
+        policy = {"integrations": integrations}
+    monkeypatch.setattr("agentbox.config_eval.build", lambda *a, **k: B())
+
+
+ADO = {"name": "ado", "hosts": ["dev.azure.com"], "credential": {"type": "token", "header": "authorization", "scheme": "basic"}}
+
+
+def test_login_integration_from_project(home, monkeypatch):
+    _stub_build(monkeypatch, [ADO])
+    monkeypatch.setattr("sys.stdin", io.StringIO("PAT\n"))
+    assert cli.main(["login", "ado", str(home)]) == 0
+    from agentbox import secrets
+    assert secrets.integration_secrets([ADO]) == ({"ado": "PAT"}, [])
+
+
+def test_login_unknown_name_lists_integrations(home, monkeypatch, capsys):
+    _stub_build(monkeypatch, [ADO])
+    monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
+    assert cli.main(["login", "nope", str(home)]) != 0
+    assert "ado" in capsys.readouterr().err
+
+
+def test_login_oauth_not_yet(home, monkeypatch, capsys):
+    _stub_build(monkeypatch, [{**ADO, "credential": {"type": "oauth", "header": "authorization", "scheme": "bearer"}}])
+    monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
+    assert cli.main(["login", "ado", str(home)]) != 0
+    assert "Task 10" in capsys.readouterr().err

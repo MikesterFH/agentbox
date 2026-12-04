@@ -51,7 +51,8 @@ def _parser():
     pf = sub.add_parser("prefetch", help="strict mode: fill DIR's dependency cache")
     pf.add_argument("dir", nargs="?", default=".")
     lg = sub.add_parser("login", help="store a real credential on this host (read from stdin)")
-    lg.add_argument("provider")
+    lg.add_argument("provider", metavar="NAME")
+    lg.add_argument("dir", nargs="?", default=".")
     sub.add_parser("doctor", help="backends and credentials available here")
     return ap
 
@@ -61,10 +62,25 @@ def _err(msg: str) -> int:
     return 2
 
 
-def _login(provider: str) -> int:
+def _login(provider: str, project: str = ".") -> int:
+    if provider not in secrets.PROVIDERS:
+        from . import config_eval
+        try:
+            found = config_eval.build(Path(project), "bwrap", "registries").policy["integrations"]
+        except config_eval.ConfigError as e:
+            return _err(str(e))
+        i = next((i for i in found if i["name"] == provider), None)
+        if i is None:
+            return _err(f"unknown login {provider!r}; providers: {', '.join(secrets.PROVIDERS)}; "
+                        f"integrations: {', '.join(sorted(i['name'] for i in found)) or 'none'}")
+        if not i.get("credential"):
+            return _err(f"integration {provider} has no credential")
+        if i["credential"]["type"] != "token":
+            return _err("OAuth login comes in Task 10")
+        provider = i
     value = getpass.getpass(f"{provider} credential: ") if sys.stdin.isatty() else sys.stdin.read()
     try:
-        secrets.store(provider, value)
+        secrets.store_integration(provider, value) if isinstance(provider, dict) else secrets.store(provider, value)
     except ValueError as e:
         return _err(str(e))
     return 0
@@ -148,7 +164,7 @@ def main(argv=None) -> int:
     install_signal_handlers()
     args = _parser().parse_args(argv)
     if args.command == "login":
-        return _login(args.provider)
+        return _login(args.provider, args.dir)
     if args.command == "doctor":
         return _doctor()
     if args.command == "prefetch":

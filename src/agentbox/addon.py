@@ -75,8 +75,9 @@ class Agentbox:
 
 
 def from_env() -> Agentbox:
-    from .secrets import load_all
+    from .secrets import integration_secrets, load_all
 
-    return Agentbox(policy_from_json(json.loads(os.environ["AGENTBOX_POLICY"])), load_all(),
+    raw = json.loads(os.environ["AGENTBOX_POLICY"])
+    return Agentbox(policy_from_json(raw), {**load_all(), **integration_secrets(raw.get("integrations", []))[0]},
                     Path(os.environ["AGENTBOX_LOG"]))
 

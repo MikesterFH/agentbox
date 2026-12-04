@@ -55,3 +55,47 @@ def test_ensure_ca_idempotent_and_key_private(confdir):
     for p in ca.iterdir():
         if b"PRIVATE KEY" in p.read_bytes():
             assert mode(p) == 0o600, p.name
+
+
+ADO = {"name": "ado", "hosts": ["dev.azure.com"], "credential": {"type": "token", "header": "authorization", "scheme": "basic"}}
+
+
+def bound(**kw):
+    return {**ADO, **kw}
+
+
+def test_store_rejects_bad_name():
+    with pytest.raises(ValueError):
+        secrets.store_integration(bound(name="../x"), "v")
+
+
+def test_integration_record_is_private_and_returned(confdir):
+    secrets.store_integration(ADO, "PAT")
+    assert mode(confdir / "secrets/ado") == 0o600
+    assert secrets.integration_secrets([ADO]) == ({"ado": "PAT"}, [])
+
+
+def test_reordered_and_normalised_hosts_still_match():
+    a = bound(hosts=["dev.azure.com", {"host": "x.example", "methods": "read"}])
+    secrets.store_integration(a, "PAT")
+    b = bound(hosts=["x.example", "dev.azure.com"])
+    assert secrets.integration_secrets([b]) == ({"ado": "PAT"}, [])
+
+
+@pytest.mark.parametrize("change", [
+    {"hosts": ["attacker.example"]},
+    {"credential": {"type": "token", "header": "x-api-key", "scheme": "basic"}},
+    {"credential": {"type": "token", "header": "authorization", "scheme": "bearer"}},
+])
+def test_changed_binding_is_not_returned(change):
+    secrets.store_integration(ADO, "PAT")
+    got, warn = secrets.integration_secrets([bound(**change)])
+    assert got == {} and warn == ["hosts of ado changed since login; run agentbox login ado"]
+
+
+def test_missing_login_warns():
+    assert secrets.integration_secrets([ADO]) == ({}, ["integration ado has no login; run agentbox login ado"])
+
+
+def test_integration_without_credential_skipped():
+    assert secrets.integration_secrets([bound(credential=None)]) == ({}, [])
