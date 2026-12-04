@@ -218,14 +218,16 @@ the GET-only registry hosts, `strict` does not).
 
 agentbox renders, per harness, only the files that carry integrations, into
 the store, and points the harness at them by flag or env var so nothing
-mutable in the home has to change. To verify per harness version:
+mutable in the home has to change. Verified 2026-12-04 against the pinned
+versions (flake nixpkgs `478c831`): claude-code 2.1.332, github-copilot-cli
+1.0.114, opencode 2.4.1, pi-coding-agent 1.7.0.
 
 | Harness | MCP | Plugins |
 |---|---|---|
-| claude-code | `--mcp-config <store file> --strict-mcp-config` | `--plugin-dir <store dir>` per plugin |
-| copilot | `--additional-mcp-config <store file>` | none |
-| opencode | `OPENCODE_CONFIG=<store file>` (merged with the LiteLLM provider entry it gets today) | opencode plugins, if any, via the same file |
-| pi | none (pi has no MCP support, to verify) | none |
+| claude-code | `--mcp-config <configs...>` (JSON files or strings) with `--strict-mcp-config` ("only use MCP servers from --mcp-config, ignoring all other MCP configurations"), both exist | `--plugin-dir <path>` (directory or .zip; repeatable), exists |
+| copilot | `--additional-mcp-config <json>` (JSON string or `@file`; repeatable). It only *augments* `~/.copilot/mcp-config.json`, there is no strict mode; `--disable-builtin-mcps` drops the built-in github MCP | copilot **has** plugins (`copilot plugin install/list/enable/disable/marketplace`); `--plugin-dir <directory>` loads one from a directory (repeatable) |
+| opencode | `OPENCODE_CONFIG=<file>` and `OPENCODE_CONFIG_CONTENT=<inline JSON>` both work and are layered *on top of* the global `~/.config/opencode/opencode.json` and the project `opencode.json`, not instead of them. Use `OPENCODE_CONFIG_CONTENT` for the LiteLLM provider entry (runtime value) and `OPENCODE_CONFIG` for the store file. `OPENCODE_DISABLE_PROJECT_CONFIG=1` skips the project's `opencode.json` (work dir is writable). MCP lives under `mcp.servers.<name>` (`type: local\|remote`, `command` as array) | `plugins: [npm package]` in the same config, so the same store file; no flag for a plugin dir |
+| pi | **has MCP** (built in, `pi mcp add/list`, `--no-mcp` turns it off). No flag takes an mcp.json path. Servers come from `~/.pi/agent/mcp.json` (wins) and, in trusted projects, `.pi/mcp.json`. Read-only route: `-e <store file>` extension calling `pi.registerMcpServer(name, config)` (config has the `mcp.json` entry shape; loaded per session, never saved; a same-named `mcp.json` entry takes precedence, so delete the home file). `--agent-dir`/`PI_CODING_AGENT_DIR` moves the whole config dir (not needed). Registration via `-e` read from the docs, not run end to end | pi "packages" (`pi install npm:...\|git:...\|./path`, recorded in `settings.json` `packages`) and extensions (`-e <path>`, `-ne` ignores discovered ones, explicit `-e` still loads) |
 
 An integration that a harness cannot use is skipped for that harness, with a
 one-line note at start. Store paths are read-only in every backend, so the
@@ -235,11 +237,41 @@ onboarding) stays in the writable per-project home.
 Installing a plugin or MCP server from inside the sandbox (e.g.
 `claude plugin install`, `claude mcp add`) writes only into the writable
 home. To keep it from taking effect: the harness is always started with the
-flags above (`--strict-mcp-config` ignores MCP servers from the home), and
-the home's plugin registry and MCP entries are removed at session start
-(`write_home_files` already rewrites files there). Builder: check per
-harness what else it loads from its home (Claude Code `settings.json`
-`enabledPlugins`, marketplaces) and neutralise it the same way.
+flags above, and the files below are deleted (or have only the named keys
+removed) at session start (`write_home_files` already rewrites files there).
+Only claude has a strict mode; for the others the home files are the only
+barrier, so the delete is load-bearing. Checked by running each harness's
+install and MCP-add commands against a scratch `HOME` and listing what
+changed.
+
+`NEUTRALISE` (relative to the harness home; whole file or directory unless
+a key is named):
+
+- claude-code: `.claude/plugins/` (`installed_plugins.json`,
+  `known_marketplaces.json`, `marketplaces/`, `cache/`), `.claude/settings.json`
+  keys `enabledPlugins` and `extraKnownMarketplaces`, `.claude.json` key
+  `mcpServers` (user-scope `claude mcp add`; the project scope writes
+  `.mcp.json` in the work dir, which `--strict-mcp-config` ignores).
+- copilot: `.copilot/mcp-config.json` (`copilot mcp add`),
+  `.copilot/installed-plugins/`, `.copilot/config.json` key
+  `installedPlugins`, `.copilot/settings.json` key `enabledPlugins`,
+  `.cache/copilot/marketplaces/`.
+- opencode: `.config/opencode/opencode.json` (global `mcp add --global` and
+  `plugin add` write here; it holds `mcp` and `plugins`),
+  `.cache/opencode/npm/` (installed plugin packages). Without `--global`,
+  `opencode mcp add` writes `opencode.json` into the *work dir*, covered by
+  `OPENCODE_DISABLE_PROJECT_CONFIG=1`. Check `.config/opencode/` for
+  auto-loaded `plugin(s)/`, `command/`, `agent/` dirs when building.
+- pi: `.pi/agent/mcp.json`, `.pi/agent/settings.json` key `packages`,
+  `.pi/agent/npm/`, `.pi/agent/git/`, `.pi/agent/extensions/` (auto-discovered
+  extensions; `-ne -e builtin:mcp -e <store file>` is the alternative to
+  deleting them).
+
+Not covered by the home, flagged for the builder: Claude's project
+`.claude/settings.json` and Copilot's `.mcp.json` / `.github/mcp.json` live in
+the writable work dir, so the agent can write them. Claude's `.mcp.json` is
+ignored by `--strict-mcp-config`; Copilot has no flag to ignore workspace MCP
+config, and pi reads `.pi/mcp.json` only in a trusted project.
 
 `homeSeed` (skills copied in at start, used by the dotfiles for APM skills)
 stays as it is.
