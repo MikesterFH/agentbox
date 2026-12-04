@@ -27,7 +27,7 @@
       vmFor = system: (nixpkgs.lib.nixosSystem {
         modules = [
           microvm.nixosModules.microvm
-          ./nix/microvm.nix
+          (import ./nix/microvm.nix { tools = import ./nix/sandbox-tools.nix (pkgsFor system); })
           { nixpkgs.hostPlatform = system; nixpkgs.overlays = [ overlay ]; }
         ];
       }).config.microvm.declaredRunner;
@@ -43,6 +43,7 @@
       checks = forAll (pkgs:
         let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in
         { pytest = agentbox;
+          config-lib = import ./nix/tests/config-lib.nix { inherit pkgs nixpkgs; };
           # LiteLLM settings reach config.json; without them the key is absent.
           hm-litellm = let
             cfgFor = settings: builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile (import ./nix/tests/hm-eval.nix {
