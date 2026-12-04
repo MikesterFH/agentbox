@@ -85,7 +85,7 @@ the project root (`agentbox init`). They set `packages` (nixpkgs names),
 ```
 
 Merge rules: lists concatenate (packages, hosts), `integrations` merge by name
-(the project wins on a clash), scalars from the project override the global
+(a same-named integration from the project replaces the global one wholesale, fields are not merged), scalars from the project override the global
 ones. Hosts are GET/HEAD only unless `methods = "any"`: a streamable-HTTP MCP
 server needs `methods = "any"` on its host, since its POSTs are blocked
 otherwise. Integrations without `hosts` get no network.

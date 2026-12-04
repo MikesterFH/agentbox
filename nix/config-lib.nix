@@ -50,7 +50,7 @@ let
     integrations = f: p: v: if isSet v
       then concatLists (mapAttrsToList (n: integration global n f (at p n)) v)
       else [ "${f}: ${p} must be an attribute set" ];
-  } // lib.optionalAttrs global { harness = enum harnesses; backend = enum [ "microvm" "bwrap" "seatbelt" ]; });
+  });
 in
 {
   placeholder = name: "agentbox-${name}-placeholder";

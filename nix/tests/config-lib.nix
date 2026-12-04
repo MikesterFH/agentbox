@@ -37,7 +37,9 @@ assert lib.checkProject { integrations.p.plugin = { github = "o/r"; rev = "v1"; 
 assert lib.checkProject { network.hosts = [ { host = "a"; methods = "all"; } ]; } != [ ];
 assert lib.checkProject { network.mode = "open"; } != [ ];
 assert lib.checkGlobal { packages = [ pkgs.cmake ]; } == [ ];
-assert lib.checkGlobal { harness = "pi"; integrations.p.plugin = ./.; } == [ ];
+assert lib.checkGlobal { integrations.p.plugin = ./.; } == [ ];
+assert lib.checkGlobal { backend = "bwrap"; } == [ "config.nix: unknown key backend" ];
+assert lib.checkGlobal { harness = "pi"; } == [ "config.nix: unknown key harness" ];
 assert lib.merge
   { packages = [ "a" ]; network.mode = "registries"; integrations.x.hosts = [ "g" ]; }
   { packages = [ "b" ]; network.mode = "strict"; integrations.x.hosts = [ "p" ]; }

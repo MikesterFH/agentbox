@@ -84,6 +84,18 @@ pkgs.testers.nixosTest {
     assert alice(f"{ab('base')} shell proj -- {reg}").strip().endswith(":200")
     machine.fail("su - alice -c 'agentbox shell --harness pi proj -- true'")  # pi not enabled
 
+    # the file really feeds the project: what agentbox.nix evaluates to (the start line) must match
+    # the policy of the prebuilt session, so a file and a session that diverge fail here
+    import json
+    def policy(name):
+        return json.loads(machine.succeed(f"cat {S[name]}/policy.json"))
+    out = alice(f"{ab('customer')} shell customer -- true 2>&1")
+    assert "integrations none; hosts none; mode strict" in out and policy("customer")["mode"] == "strict", out
+    out = alice(f"{ab('corp')} shell corp -- true 2>&1")
+    assert "integrations corp; hosts none" in out and "mode" not in out.split("hosts none")[1].split("\n")[0], out
+    assert [i["name"] for i in policy("corp")["integrations"]] == ["corp"] and policy("corp")["mode"] == "registries"
+    assert policy("base")["integrations"] == [] and policy("base")["mode"] == "registries"
+
     # integration "corp": login shows the binding, placeholder swapped on its host only
     out = machine.succeed("su - alice -c 'echo REALCORP | " + ab("corp") + " login corp corp 2>&1'")
     assert "mcp.corp.example" in out, out
@@ -97,7 +109,8 @@ pkgs.testers.nixosTest {
     # agentbox.nix cannot be changed from inside; project config files are guarded the same way
     machine.succeed("cp ${./guard-write.sh} /home/alice/customer/guard-write.sh && cp ${./guard-write.sh} /home/alice/fresh/guard-write.sh && chown alice /home/alice/customer/guard-write.sh /home/alice/fresh/guard-write.sh")
     before = alice("sha256sum customer/agentbox.nix")
-    machine.fail("su - alice -c '" + ab("customer") + " shell customer -- sh guard-write.sh'")  # existing file: read-only bind
+    st, out = machine.execute("su - alice -c '" + ab("customer") + " shell customer -- sh guard-write.sh 2>&1'")  # existing file: read-only bind
+    assert st != 0 and "Read-only file system" in out, (st, out)
     assert alice("sha256sum customer/agentbox.nix") == before, "agentbox.nix was changed from inside"
     alice("test ! -e customer/agentbox.nix.rejected")
     alice(f"{ab('base')} shell fresh -- sh guard-write.sh")  # absent file: the write succeeds in the sandbox ...

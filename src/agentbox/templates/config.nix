@@ -2,8 +2,6 @@
 # is merged on top. Everything below is an example; remove the leading # to use it.
 # Unlike the project file, this one may use `pkgs` (derivations).
 { pkgs, placeholder, ... }: {
-  # harness = "claude-code";                      # default harness
-  # backend = "microvm";                          # microvm | bwrap | seatbelt
 
   # packages = [ "ripgrep" pkgs.jq ];             # nixpkgs names or derivations
 
