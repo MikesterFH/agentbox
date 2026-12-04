@@ -96,15 +96,17 @@ def _system() -> str:
     return f"{arch}-{'darwin' if sys.platform == 'darwin' else 'linux'}"
 
 
-def _nix_build(attr: str, args: list[str]) -> Path:
-    r = subprocess.run(["nix-build", "--no-out-link", f"{os.environ['AGENTBOX_NIX']}/session.nix", *args, "-A", attr],
+def _nix_build(attr: str, args: list[str], root: Path | None) -> Path:
+    link = ["--out-link", str(root / f"session-{'env' if attr == 'env' else attr}")] if root else ["--no-out-link"]
+    r = subprocess.run(["nix-build", *link, f"{os.environ['AGENTBOX_NIX']}/session.nix", *args, "-A", attr],
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise ConfigError(r.stderr.strip() or f"nix-build {attr} failed")
     return Path(r.stdout.strip().splitlines()[-1])
 
 
-def build(project: Path, backend: str, default_mode: str) -> Build:
+def build(project: Path, backend: str, default_mode: str, root: Path | None = None) -> Build:
+    """`root`: where the out-links go, so the last build stays a GC root (None: unrooted)."""
     cfg = eval_project(project)
     seam = os.environ.get("AGENTBOX_SESSION_BUILD")
     if seam:
@@ -113,8 +115,10 @@ def build(project: Path, backend: str, default_mode: str) -> Build:
     args = ["--arg", "nixpkgs", os.environ["AGENTBOX_NIXPKGS"], "--argstr", "system", _system(),
             "--arg", "globalConfig", str(g.resolve()) if g.is_file() else "null",
             "--argstr", "projectJson", json.dumps(cfg), "--argstr", "defaultMode", default_mode]
-    out = _nix_build("env", args)
-    vm = _nix_build("vm", [*args, "--arg", "microvm", os.environ["AGENTBOX_MICROVM"]]) if backend == "microvm" else None
+    if root:
+        root.mkdir(parents=True, exist_ok=True)
+    out = _nix_build("env", args, root)
+    vm = _nix_build("vm", [*args, "--arg", "microvm", os.environ["AGENTBOX_MICROVM"]], root) if backend == "microvm" else None
     return Build(out, vm, cfg)
 
 

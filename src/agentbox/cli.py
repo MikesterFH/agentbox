@@ -147,11 +147,13 @@ def _start(args, cmd) -> int:
     if s.backend == "microvm" and not kvm_available():
         return _err(f"backend microvm needs /dev/kvm, which this host lacks; use --backend {weaker()} "
                     "(weaker isolation: a shared kernel)")
+    if s.backend == "microvm" and (args.mode or cfg.default_mode) == "strict":  # before the image build; a project's own mode is caught after
+        return _err("strict mode is not supported by the microvm backend yet; use --backend bwrap")
     from dataclasses import replace
 
     from . import config_eval
     try:
-        b = config_eval.build(s.project, s.backend, cfg.default_mode)
+        b = config_eval.build(s.project, s.backend, cfg.default_mode, root=s.state_dir.parent)
     except config_eval.ConfigError as e:
         return _err(str(e))
     s = replace(s, build=b, mode=args.mode or b.policy["mode"])

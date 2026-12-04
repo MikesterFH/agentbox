@@ -254,3 +254,14 @@ def test_guard_marker_written_even_if_fingerprints_fail(tmp_path, monkeypatch, c
     monkeypatch.setattr(guard, "fingerprints", lambda root: (_ for _ in ()).throw(OSError("fp")))
     cli._run_guarded(s, lambda: 0)
     assert marker.exists()
+
+
+def test_strict_microvm_rejected_before_build(tmp_path, monkeypatch):
+    from agentbox import cli, config_eval
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "kvm_available", lambda: True)
+    monkeypatch.setattr(cli, "HOST", "linux")
+    monkeypatch.setattr(config_eval, "build", lambda *a, **k: (_ for _ in ()).throw(AssertionError("built")))
+    (tmp_path / "p").mkdir()
+    assert cli.main(["shell", "--backend", "microvm", "--mode", "strict", str(tmp_path / "p"), "--", "true"]) == 2

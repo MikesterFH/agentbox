@@ -95,6 +95,16 @@ def test_build_microvm_and_global(tmp_path, monkeypatch):
     assert b.vm is not None
 
 
+def test_build_roots_outputs_when_given_a_dir(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    calls = []
+    _run_stub(monkeypatch, calls)
+    build(tmp_path, "microvm", "registries", root=tmp_path / "state")
+    links = {c[c.index("-A") + 1]: c[c.index("--out-link") + 1] for c in calls}
+    assert links == {"env": str(tmp_path / "state/session-env"), "vm": str(tmp_path / "state/session-vm")}
+    assert all("--no-out-link" not in c for c in calls)
+
+
 def test_build_seam_skips_nix_build(tmp_path, monkeypatch):
     _env(monkeypatch, tmp_path)
     monkeypatch.setenv("AGENTBOX_SESSION_BUILD", str(tmp_path / "out"))
