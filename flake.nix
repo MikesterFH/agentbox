@@ -36,6 +36,8 @@
 
       packages = forAll (pkgs: {
         default = pkgs.callPackage ./nix/package.nix {
+          nixpkgsSrc = nixpkgs.outPath;
+          microvmSrc = microvm.outPath;
           vmRunner = if pkgs.stdenv.hostPlatform.isLinux then vmFor pkgs.stdenv.hostPlatform.system else null;
         };
       });
