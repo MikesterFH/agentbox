@@ -185,3 +185,15 @@ def test_agentbox_env_beats_build_env(env, tmp_path):
     got = {argv[i + 1]: argv[i + 2] for i, a in enumerate(argv) if a == "--setenv"}
     assert got["HTTPS_PROXY"] == "http://127.0.0.1:8080" and got["PATH"] == str(tmp_path / "out/bin")
     assert got["HOME"] == "/home/agent" and got["OK"] == "1"
+
+
+def test_bwrap_ro_binds_existing_project_file(env):
+    home, s, _ = env
+    (s.project / "agentbox.nix").write_text("{}")
+    (s.project / ".claude").mkdir()
+    (s.project / ".claude/settings.json").write_text("{}")
+    argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
+    for rel in ("agentbox.nix", ".claude/settings.json"):
+        i = argv.index(f"/work/{rel}")
+        assert argv[i - 2:i] == ["--ro-bind", str(s.project / rel)] and i > argv.index("/work")
+    assert "/work/.mcp.json" not in argv

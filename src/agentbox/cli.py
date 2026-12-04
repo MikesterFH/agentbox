@@ -173,8 +173,32 @@ def _start(args, cmd) -> int:
         return _err("no usable provider; run one of: "
                     + ", ".join(f"agentbox login {p}" for p in s.harness.providers))
     from .harness import harness_command
-    from .session import run_session
     cmd = cmd or harness_command(s)
+    return _run_guarded(s, lambda: _launch(s, cmd, providers))
+
+
+def _run_guarded(s, run) -> int:
+    from . import guard
+    record = s.state_dir.parent / "agentbox.nix.last"
+    nix = s.project / "agentbox.nix"
+    now = guard.snapshot(nix)
+    diff = guard.last_run_diff(record, now)
+    if diff:
+        print(f"agentbox: agentbox.nix changed since the last run:\n{diff}", file=sys.stderr)
+    guard.remember(record, now)
+    before = {rel: guard.snapshot(s.project / rel) for rel in guard.PROTECTED_PATHS}
+    try:
+        return run()
+    finally:
+        for rel, b in before.items():
+            if guard.restore_if_changed(s.project / rel, b, s.project):
+                print(f"agentbox: the sandbox changed {rel}; restored it. The sandbox's version is in "
+                      f"{rel}.rejected (an edit you made on the host during the session is reverted too, "
+                      "and is in that file)", file=sys.stderr)
+
+
+def _launch(s, cmd, providers) -> int:
+    from .session import run_session
     if s.backend == "bwrap":
         import subprocess
 

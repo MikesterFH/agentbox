@@ -69,3 +69,10 @@ def test_local_server_port_opens_only_that_port(tmp_path):
     sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1, (47811,))
     assert '(allow network-bind network-inbound (local ip "localhost:47811"))' in sb
     assert '(remote ip "localhost:47811")' in sb and "localhost:*" not in sb
+
+
+def test_seatbelt_denies_write_to_project_file(env):
+    home, s, _, _ = env
+    (s.project / "agentbox.nix").write_text("{}")
+    argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
+    assert argv[2].rstrip("\n").endswith(f'(deny file-write* (literal "{s.project.resolve()}/agentbox.nix"))')

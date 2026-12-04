@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from ..config import Session
+from ..guard import PROTECTED_PATHS
 from ..harness import harness_command
 from . import sandbox_env
 from .bwrap import sandbox_path
@@ -61,6 +62,7 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_p
         # a server the agent runs for itself (opencode): only this port, never the host's other services
         *(f'(allow network-bind network-inbound (local ip "localhost:{p}"))\n'
           f'(allow network-outbound (remote ip "localhost:{p}"))' for p in local_ports),
+        *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if (project / rel).exists()),
     ]) + "\n"
 
 

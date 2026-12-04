@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from ..config import Session
+from ..guard import PROTECTED_PATHS
 from . import sandbox_env
 
 INNER = ("socat TCP-LISTEN:8080,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agentbox/proxy.sock 2>/dev/null & "
@@ -33,6 +34,9 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
           "--bind", str(session.state_dir), "/home/agent"]
     if work_files is None:
         a += ["--bind", str(session.project), "/work"]
+        for rel in PROTECTED_PATHS:  # a missing file is covered by the backstop: a placeholder would be created on the host
+            if (session.project / rel).is_file() and not (session.project / rel).is_symlink():
+                a += ["--ro-bind", str(session.project / rel), f"/work/{rel}"]
     else:
         a += ["--tmpfs", "/work"]
         for f in work_files:

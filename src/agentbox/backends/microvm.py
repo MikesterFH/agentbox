@@ -64,6 +64,8 @@ def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: l
     link.symlink_to(proxy_sock)
 
 
+# shortcut: protected project files are guarded by the guard.py backstop only; the guest session runs as root.
+# Move it to an unprivileged user and bind the paths read-only if the backstop ever proves insufficient.
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
     run = runtime_dir(session)
     cmds = microvm_cmd(session, run)
