@@ -5,7 +5,7 @@ from agentbox.guard import last_run_diff, remember, restore_if_changed, snapshot
 
 def test_restore_changed_file(tmp_path):
     f = tmp_path / "agentbox.nix"; f.write_bytes(b"b")
-    assert restore_if_changed(f, b"a") is True
+    assert restore_if_changed(f, b"a")
     assert f.read_bytes() == b"a" and (tmp_path / "agentbox.nix.rejected").read_bytes() == b"b"
 
 
@@ -72,3 +72,74 @@ def test_snapshot_symlink_untrusted(tmp_path):
     t = tmp_path / "t"; t.write_bytes(b"x")
     (tmp_path / "l").symlink_to(t)
     assert snapshot(tmp_path / "l") is None and snapshot(t) == b"x" and snapshot(tmp_path / "no") is None
+
+
+def _evil_dir(d):
+    d.mkdir()
+    (d / "x").write_text("evil")
+    (d / "sub").mkdir(); (d / "sub/y").write_text("evil"); (d / "sub").chmod(0o500)
+
+
+def test_rejected_planted_as_nonempty_dir(tmp_path):
+    f = tmp_path / "agentbox.nix"; f.write_bytes(b"evil")
+    _evil_dir(tmp_path / "agentbox.nix.rejected")
+    assert restore_if_changed(f, None, tmp_path)
+    assert not f.exists()
+
+
+def test_path_replaced_by_dir_with_readonly_subdir(tmp_path):
+    f = tmp_path / "agentbox.nix"
+    _evil_dir(f)
+    msg = restore_if_changed(f, b"a", tmp_path)
+    assert f.read_bytes() == b"a" and "discarded" in msg
+    assert not [p for p in tmp_path.iterdir() if "aside" in p.name]
+
+
+def test_parent_replaced_by_file(tmp_path):
+    (tmp_path / ".claude").write_text("not a dir")
+    f = tmp_path / ".claude/settings.json"
+    assert restore_if_changed(f, b"a", tmp_path)
+    assert f.read_bytes() == b"a"
+
+
+def test_rejected_message_only_when_written(tmp_path):
+    f = tmp_path / "agentbox.nix"; f.write_bytes(b"b")
+    assert "agentbox.nix.rejected" in restore_if_changed(f, b"a", tmp_path)
+
+
+def test_committed_symlink_left_alone(tmp_path):
+    from agentbox.guard import snapshot_state
+    (tmp_path / "config").mkdir(); (tmp_path / "config/mcp.json").write_text("{}")
+    (tmp_path / ".mcp.json").symlink_to("config/mcp.json")
+    before = snapshot_state(tmp_path, ".mcp.json")
+    assert restore_if_changed(tmp_path / ".mcp.json", before, tmp_path) is False
+    (tmp_path / "config/mcp.json").write_text("changed target content is not guarded")
+    assert restore_if_changed(tmp_path / ".mcp.json", before, tmp_path) is False
+    assert (tmp_path / ".mcp.json").is_symlink()
+
+
+def test_retargeted_link_restored(tmp_path):
+    from agentbox.guard import snapshot_state
+    (tmp_path / ".mcp.json").symlink_to("config/mcp.json")
+    before = snapshot_state(tmp_path, ".mcp.json")
+    (tmp_path / ".mcp.json").unlink(); (tmp_path / ".mcp.json").symlink_to("/etc/passwd")
+    assert restore_if_changed(tmp_path / ".mcp.json", before, tmp_path)
+    assert os.readlink(tmp_path / ".mcp.json") == "config/mcp.json"
+
+
+def test_symlinked_parent_committed(tmp_path):
+    from agentbox.guard import snapshot_state
+    (tmp_path / "shared/.claude").mkdir(parents=True)
+    (tmp_path / "shared/.claude/settings.json").write_text("{}")
+    (tmp_path / ".claude").symlink_to("shared/.claude")
+    f = tmp_path / ".claude/settings.json"
+    before = snapshot_state(tmp_path, ".claude/settings.json")
+    assert restore_if_changed(f, before, tmp_path) is False
+    (tmp_path / ".claude").unlink(); (tmp_path / ".claude").symlink_to("/tmp")
+    assert restore_if_changed(f, before, tmp_path)
+    assert os.readlink(tmp_path / ".claude") == "shared/.claude"
+
+
+def test_record_decoded_with_replace(tmp_path):
+    rec = tmp_path / "r"; rec.write_bytes(b"\xff\xfe\n")
+    assert last_run_diff(rec, b"x\n")

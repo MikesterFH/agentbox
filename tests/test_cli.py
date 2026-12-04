@@ -139,3 +139,78 @@ def test_warnings_only_for_enabled_integrations_and_project_summary(home, monkey
     err = capsys.readouterr().err
     assert "integration ado has no login" in err and "integration wix has no login" not in err
     assert "api.nuget.org" in err and "mode strict" in err
+
+
+def _guarded(tmp_path):
+    from types import SimpleNamespace
+    proj = tmp_path / "proj"; proj.mkdir()
+    state = tmp_path / "st/proj/home"; state.mkdir(parents=True)
+    return SimpleNamespace(project=proj, state_dir=state), state.parent / "restore-failed"
+
+
+def test_guard_warns_and_restores_even_when_run_raises(tmp_path, capsys):
+    s, _ = _guarded(tmp_path)
+    nix = s.project / "agentbox.nix"; nix.write_text("a")
+
+    def run():
+        nix.write_text("b")
+        raise RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        cli._run_guarded(s, run)
+    err = capsys.readouterr().err
+    assert nix.read_text() == "a" and "agentbox.nix.rejected" in err and "reverted" in err and "restored" in err
+
+
+def test_guard_shows_diff_since_last_run(tmp_path, capsys):
+    s, _ = _guarded(tmp_path)
+    nix = s.project / "agentbox.nix"; nix.write_text("old\n")
+    cli._run_guarded(s, lambda: 0)
+    nix.write_text("new\n")
+    cli._run_guarded(s, lambda: 0)
+    err = capsys.readouterr().err
+    assert "-old" in err and "+new" in err
+
+
+def test_guard_one_bad_path_does_not_stop_others(tmp_path, capsys):
+    s, marker = _guarded(tmp_path)
+    (s.project / ".claude").mkdir(); (s.project / ".claude/settings.json").write_text("a")
+    (s.project / ".mcp.json").write_text("m")
+
+    def run():
+        import shutil
+        shutil.rmtree(s.project / ".claude"); (s.project / ".claude").write_text("file")
+        (s.project / ".mcp.json").write_text("evil")
+        return 0
+    assert cli._run_guarded(s, run) == 0
+    assert (s.project / ".mcp.json").read_text() == "m" and (s.project / ".claude/settings.json").read_text() == "a"
+    assert not marker.exists()
+
+
+def test_guard_failed_restore_writes_marker_and_next_start_refuses(home, tmp_path, monkeypatch, capsys):
+    from agentbox import guard
+    from agentbox.config import load_config, resolve
+    (home / "p").mkdir()
+    s = resolve(load_config(home / "none.json"), home / "p", None, "bwrap", None)
+    s.state_dir.mkdir(parents=True, exist_ok=True)
+    (s.project / ".mcp.json").write_text("m")
+    real = guard.restore_if_changed
+
+    def failing(path, before, root=None):
+        if path.name == ".mcp.json":
+            raise OSError("nope")
+        return real(path, before, root)
+    monkeypatch.setattr(guard, "restore_if_changed", failing)
+    cli._run_guarded(s, lambda: 0)
+    marker = s.state_dir.parent / "restore-failed"
+    assert ".mcp.json" in marker.read_text()
+    assert str(marker) in capsys.readouterr().err
+    assert cli.main(["run", "--backend", "bwrap", str(home / "p")]) != 0
+    assert str(marker) in capsys.readouterr().err
+
+
+def test_guard_announces_committed_symlink(tmp_path, capsys):
+    s, _ = _guarded(tmp_path)
+    (s.project / ".mcp.json").symlink_to("config/mcp.json")
+    cli._run_guarded(s, lambda: 0)
+    err = capsys.readouterr().err
+    assert ".mcp.json is a symlink; only the link is guarded" in err and "restored" not in err

@@ -138,6 +138,9 @@ def _start(args, cmd) -> int:
         s = resolve(cfg, Path(args.dir), args.harness, args.backend, args.mode)
     except ValueError as e:
         return _err(str(e))
+    if restore_marker(s).exists():
+        return _err(f"an earlier session could not restore protected files: check the files listed in "
+                    f"{restore_marker(s)}, then delete it")
     if s.backend in PLATFORM and not HOST.startswith(PLATFORM[s.backend]):
         return _err(f"backend {s.backend} does not run on {HOST}; use --backend {weaker()}")
     if s.backend == "microvm" and not kvm_available():
@@ -186,15 +189,34 @@ def _run_guarded(s, run) -> int:
     if diff:
         print(f"agentbox: agentbox.nix changed since the last run:\n{diff}", file=sys.stderr)
     guard.remember(record, now)
-    before = {rel: guard.snapshot(s.project / rel) for rel in guard.PROTECTED_PATHS}
+    before = {rel: guard.snapshot_state(s.project, rel) for rel in guard.PROTECTED_PATHS}
+    for rel, b in before.items():
+        if isinstance(b, guard.Link):
+            print(f"agentbox: {rel} is a symlink; only the link is guarded", file=sys.stderr)
     try:
         return run()
     finally:
+        failed = []
         for rel, b in before.items():
-            if guard.restore_if_changed(s.project / rel, b, s.project):
-                print(f"agentbox: the sandbox changed {rel}; restored it. The sandbox's version is in "
-                      f"{rel}.rejected (an edit you made on the host during the session is reverted too, "
-                      "and is in that file)", file=sys.stderr)
+            try:
+                note = guard.restore_if_changed(s.project / rel, b, s.project)
+            except Exception as e:  # keep restoring the other paths
+                failed.append(f"{rel}: {e}")
+                print(f"agentbox: ERROR could not restore {rel}: {e}", file=sys.stderr)
+                continue
+            if note:
+                print(f"agentbox: the sandbox changed {rel}; restored it; {note}. An edit you made on the "
+                      "host during the session is reverted too (it is in the .rejected copy, if one was kept)",
+                      file=sys.stderr)
+        if failed:
+            marker = restore_marker(s)
+            marker.write_text("\n".join(failed) + "\n")
+            print(f"agentbox: NOT restored, check these files, then delete {marker}:\n" + "\n".join(failed),
+                  file=sys.stderr)
+
+
+def restore_marker(s) -> Path:
+    return s.state_dir.parent / "restore-failed"
 
 
 def _launch(s, cmd, providers) -> int:

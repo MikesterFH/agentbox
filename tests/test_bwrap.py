@@ -197,3 +197,13 @@ def test_bwrap_ro_binds_existing_project_file(env):
         i = argv.index(f"/work/{rel}")
         assert argv[i - 2:i] == ["--ro-bind", str(s.project / rel)] and i > argv.index("/work")
     assert "/work/.mcp.json" not in argv
+
+
+def test_bwrap_no_ro_bind_for_symlinks_or_symlinked_parents(env):
+    home, s, _ = env
+    (s.project / "real").mkdir(); (s.project / "real/m").write_text("{}")
+    (s.project / ".mcp.json").symlink_to("real/m")
+    (s.project / ".claude").symlink_to("real")
+    (s.project / "real/settings.json").write_text("{}")
+    argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
+    assert "/work/.mcp.json" not in argv and "/work/.claude/settings.json" not in argv

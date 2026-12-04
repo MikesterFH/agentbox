@@ -76,3 +76,24 @@ def test_seatbelt_denies_write_to_project_file(env):
     (s.project / "agentbox.nix").write_text("{}")
     argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
     assert argv[2].rstrip("\n").endswith(f'(deny file-write* (literal "{s.project.resolve()}/agentbox.nix"))')
+
+
+def test_seatbelt_no_deny_for_symlinks(env):
+    home, s, _, _ = env
+    (s.project / "m").write_text("{}")
+    (s.project / ".mcp.json").symlink_to("m")
+    argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
+    assert ".mcp.json" not in argv[2]
+
+
+def test_run_group_kills_daemonized_children(tmp_path):
+    import os
+    import time
+
+    from agentbox.backends.seatbelt import run_group
+    pidfile = tmp_path / "pid"
+    assert run_group(["sh", "-c", f"sleep 60 & echo $! > {pidfile}"], dict(os.environ), tmp_path, grace=0.2) == 0
+    pid = int(pidfile.read_text())
+    time.sleep(0.1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

@@ -5,11 +5,14 @@ state dir, the rest of the real home is unreadable, and the only writable places
 are the project and that state dir. Weaker than microvm: the agent shares the host
 kernel and the host's loopback, where a per-session socat port leads to the proxy.
 """
+import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 from ..config import Session
-from ..guard import PROTECTED_PATHS
+from ..guard import PROTECTED_PATHS, plain_file
 from ..harness import harness_command
 from . import sandbox_env
 from .bwrap import sandbox_path
@@ -62,7 +65,7 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_p
         # a server the agent runs for itself (opencode): only this port, never the host's other services
         *(f'(allow network-bind network-inbound (local ip "localhost:{p}"))\n'
           f'(allow network-outbound (remote ip "localhost:{p}"))' for p in local_ports),
-        *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if (project / rel).exists()),
+        *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if plain_file(project, rel)),
     ]) + "\n"
 
 
@@ -74,6 +77,34 @@ def seatbelt_argv(session: Session, ca_cert: Path, port: int, cmd: list[str],
     env = {**sandbox_env(session, home=str(state), ca=str(ca), port=port),
            "PATH": sandbox_path(session), "TMPDIR": str(state / ".tmp")}
     return [SANDBOX_EXEC, "-p", profile(home, project, state, ca, port, local_ports), *cmd], env
+
+
+def run_group(argv: list[str], env: dict[str, str], cwd: Path, grace: float = 1.0) -> int:
+    """Run in its own process group (made the terminal's foreground group), then kill the whole group:
+    a daemonized child must not outlive the session and write after the guard ran."""
+    def child():
+        os.setpgid(0, 0)
+        if os.isatty(0):
+            signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+            os.tcsetpgrp(0, os.getpgrp())
+            signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+    p = subprocess.Popen(argv, env=env, cwd=cwd, preexec_fn=child)
+    try:
+        return p.wait()
+    finally:
+        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
+            try:
+                os.killpg(p.pid, sig)
+            except ProcessLookupError:
+                break
+            time.sleep(wait)
+        if os.isatty(0):
+            signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+            try:
+                os.tcsetpgrp(0, os.getpgrp())
+            except OSError:
+                pass
+            signal.signal(signal.SIGTTOU, signal.SIG_DFL)
 
 
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
@@ -94,7 +125,7 @@ def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) ->
             local = (_free_port(),)
             cmd = opencode_cmd(local[0])
         argv, env = seatbelt_argv(session, ca_cert, port, cmd, local)
-        return subprocess.call(argv, env=env, cwd=session.project)
+        return run_group(argv, env, session.project)
     finally:
         bridge.terminate()
         bridge.wait()
