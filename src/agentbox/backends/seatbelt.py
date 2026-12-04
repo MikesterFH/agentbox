@@ -107,8 +107,9 @@ def run_group(argv: list[str], env: dict[str, str], cwd: Path, grace: float = 1.
             _, st = os.waitpid(p.pid, os.WUNTRACED)
             if not os.WIFSTOPPED(st):
                 break
-            _foreground(os.getpgrp())
-            _suspend_self()
+            if os.WSTOPSIG(st) == signal.SIGTSTP:  # Ctrl-Z: stop with it; TTIN/TTOU only mean "not foreground yet"
+                _foreground(os.getpgrp())
+                _suspend_self()
             _foreground(p.pid)
             os.killpg(p.pid, signal.SIGCONT)
         p.returncode = os.waitstatus_to_exitcode(st)

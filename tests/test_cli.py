@@ -226,3 +226,31 @@ def test_guard_warns_on_change_between_sessions(tmp_path, capsys):
     (s.project / ".mcp.json").write_text("changed by a leftover process")
     cli._run_guarded(s, lambda: 0)
     assert ".mcp.json changed since the last session ended" in capsys.readouterr().err
+
+
+def test_guard_survives_inaccessible_dir(tmp_path, capsys):
+    s, marker = _guarded(tmp_path)
+    (s.project / ".claude").mkdir(); (s.project / ".claude/settings.json").write_text("a")
+    def run():
+        (s.project / ".claude/settings.json").write_text("b")
+        (s.project / ".claude").chmod(0)
+        return 0
+    try:
+        cli._run_guarded(s, run)
+    finally:
+        (s.project / ".claude").chmod(0o755)
+    (s.project / ".claude").chmod(0)
+    try:
+        cli._run_guarded(s, lambda: 0)  # the next start does not traceback either
+    finally:
+        (s.project / ".claude").chmod(0o755)
+    assert (s.project / ".claude/settings.json").read_text() == "a" and not marker.exists()
+
+
+def test_guard_marker_written_even_if_fingerprints_fail(tmp_path, monkeypatch, capsys):
+    from agentbox import guard
+    s, marker = _guarded(tmp_path)
+    monkeypatch.setattr(guard, "restore_if_changed", lambda *a: (_ for _ in ()).throw(OSError("nope")))
+    monkeypatch.setattr(guard, "fingerprints", lambda root: (_ for _ in ()).throw(OSError("fp")))
+    cli._run_guarded(s, lambda: 0)
+    assert marker.exists()

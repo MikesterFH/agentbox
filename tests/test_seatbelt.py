@@ -105,5 +105,15 @@ def test_run_group_handles_a_stopped_child(tmp_path, monkeypatch):
     from agentbox.backends import seatbelt
     suspended = []
     monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))  # stands in for stopping ourselves
-    assert seatbelt.run_group(["sh", "-c", "kill -STOP $$; exit 7"], dict(os.environ), tmp_path, grace=0.1) == 7
+    assert seatbelt.run_group(["sh", "-c", "kill -TSTP $$; exit 7"], dict(os.environ), tmp_path, grace=0.1) == 7
     assert suspended == [1]
+
+
+def test_run_group_continues_instead_of_suspending_on_ttin(tmp_path, monkeypatch):
+    import os
+
+    from agentbox.backends import seatbelt
+    suspended = []
+    monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))
+    assert seatbelt.run_group(["sh", "-c", "kill -TTIN $$; exit 3"], dict(os.environ), tmp_path, grace=0.1) == 3
+    assert suspended == []

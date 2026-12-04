@@ -199,3 +199,39 @@ def test_snapshot_symlink_untrusted(tmp_path):
     t = tmp_path / "t"; t.write_bytes(b"x")
     (tmp_path / "l").symlink_to(t)
     assert snapshot(tmp_path / "l") is None and snapshot(t) == b"x" and snapshot(tmp_path / "no") is None
+
+
+def test_benign_session_keeps_new_dirs_and_their_files(tmp_path):
+    p = _proj(tmp_path)
+
+    def work():
+        (p / ".github/workflows").mkdir(parents=True); (p / ".github/workflows/ci.yml").write_text("ci")
+        (p / ".claude/commands").mkdir(parents=True); (p / ".claude/commands/x.md").write_text("x")
+        (p / ".claude/settings.local.json").write_text("evil")
+        (p / ".pi").mkdir()
+    for rel in (".github/mcp.json", ".claude/settings.local.json", ".claude/settings.json", ".pi/mcp.json"):
+        pass
+    before = {rel: snapshot_state(p, rel) for rel in (".github/mcp.json", ".claude/settings.local.json", ".pi/mcp.json")}
+    work()
+    notes = {rel: restore_if_changed(p, rel, b) for rel, b in before.items()}
+    assert (p / ".github/workflows/ci.yml").read_text() == "ci" and (p / ".claude/commands/x.md").read_text() == "x"
+    assert not (p / ".claude/settings.local.json").exists() and notes[".github/mcp.json"] is False
+    assert (p / ".pi").is_dir()
+
+
+def test_inaccessible_parent_dir_is_opened_and_restored(tmp_path):
+    p = _proj(tmp_path); (p / ".claude").mkdir(); f = p / ".claude/settings.json"; f.write_bytes(b"a")
+
+    def evil():
+        f.write_bytes(b"b"); (p / ".claude").chmod(0)
+    try:
+        assert _guard(p, ".claude/settings.json", evil)
+        assert f.read_bytes() == b"a"
+    finally:
+        (p / ".claude").chmod(0o755)
+
+
+def test_huge_file_is_rejected_without_keeping_bytes(tmp_path):
+    p = _proj(tmp_path); f = p / "agentbox.nix"; f.write_bytes(b"a")
+    note = _guard(p, "agentbox.nix", lambda: f.write_bytes(b"x" * (2 << 20)))
+    assert f.read_bytes() == b"a" and "discarded" in note and not (p / "agentbox.nix.rejected").exists()

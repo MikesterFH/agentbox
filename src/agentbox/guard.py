@@ -32,30 +32,38 @@ def plain_file(root: Path, rel: str) -> bool:
     return (root / rel).is_file() and linked_component(root, rel) is None
 
 
-def _read(path: Path) -> tuple[str, bytes | None]:
-    """(kind, data) without following: kind is absent, dir, file, link (data: link text) or other."""
+CAP = 1 << 20  # keep at most this many bytes of a file; a bigger one is only hashed
+
+
+def _state(path, dir_fd: int | None = None) -> tuple:
+    """State of path (or of a name inside dir_fd) without following symlinks: ("absent",), ("dir",),
+    ("link", text), ("file", sha256, bytes or None when over CAP) or ("other",) (unreadable, fifo...)."""
     try:
-        st = os.lstat(path)
+        st = os.lstat(path, dir_fd=dir_fd)
+        if stat.S_ISDIR(st.st_mode):
+            return ("dir",)
+        if stat.S_ISLNK(st.st_mode):
+            return ("link", os.readlink(path, dir_fd=dir_fd).encode())
+        if not stat.S_ISREG(st.st_mode):
+            return ("other",)
+        h, buf, n = hashlib.sha256(), [], 0
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd), "rb") as f:
+            while chunk := f.read(1 << 16):
+                h.update(chunk)
+                n += len(chunk)
+                if n <= CAP:
+                    buf.append(chunk)
+        return ("file", h.hexdigest(), b"".join(buf) if n <= CAP else None)
     except (FileNotFoundError, NotADirectoryError):
-        return "absent", None
-    if stat.S_ISDIR(st.st_mode):
-        return "dir", None
-    if stat.S_ISLNK(st.st_mode):
-        return "link", os.readlink(path).encode()
-    if not stat.S_ISREG(st.st_mode):
-        return "other", None
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        return ("absent",)
     except OSError:
-        return "other", None
-    with os.fdopen(fd, "rb") as f:
-        return "file", f.read()
+        return ("other",)
 
 
 def snapshot(path: Path) -> bytes | None:
     """The trusted content; a symlink (or anything unreadable) counts as not trusted: None."""
-    kind, data = _read(path)
-    return data if kind == "file" else None
+    st = _state(path)
+    return st[2] if st[0] == "file" else None
 
 
 def snapshot_state(root: Path, rel: str) -> list[tuple]:
@@ -65,28 +73,34 @@ def snapshot_state(root: Path, rel: str) -> list[tuple]:
     out, p = [], root
     for part in Path(rel).parts:
         p = p / part
-        kind, data = _read(p)
-        out.append((kind,) if data is None else (kind, data))
-        if kind != "dir":
+        st = _state(p)
+        if st[0] == "file" and st[2] is None:
+            st = ("other",)  # too big to restore: left alone
+        out.append(st)
+        if st[0] != "dir":
             break
     return out
 
 
 def fingerprints(root: Path) -> dict[str, str]:
-    return {rel: hashlib.sha256(repr(snapshot_state(root, rel)).encode()).hexdigest() for rel in PROTECTED_PATHS}
+    """A hash of each protected path's state; a path that cannot be inspected is "unknown"."""
+    out = {}
+    for rel in PROTECTED_PATHS:
+        try:
+            out[rel] = hashlib.sha256(repr(snapshot_state(root, rel)).encode()).hexdigest()
+        except Exception:
+            out[rel] = "unknown"
+    return out
 
 
 def _writable(fd: int) -> None:
     os.fchmod(fd, os.fstat(fd).st_mode | 0o700)  # the sandbox may have made the dir read-only
 
 
-_n = itertools.count()
-
-
 def _aside(fd: int, name: str) -> str:
     """Rename what is at name to a unique sibling: works for non-empty dirs and never follows."""
     _writable(fd)
-    a = f".{name}.agentbox-aside-{os.getpid()}-{next(_n)}"
+    a = f".{name}.agentbox-aside-{secrets.token_hex(8)}"
     os.rename(name, a, src_dir_fd=fd, dst_dir_fd=fd)
     return a
 
@@ -101,10 +115,24 @@ def _write_at(fd: int, name: str, data: bytes) -> None:
     os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
 
 
+def _open_dir(fd: int, name: str) -> int:
+    """Open a real dir below fd; one the sandbox made inaccessible gets u+rwx first (we own it).
+    shortcut: chmod by name after the lstat, not by fd: only a leftover process could race it."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        return os.open(name, flags, dir_fd=fd)
+    except PermissionError:
+        st = os.lstat(name, dir_fd=fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise
+        os.chmod(name, st.st_mode | 0o700, dir_fd=fd)
+        return os.open(name, flags, dir_fd=fd)
+
+
 def _rm_at(fd: int, name: str) -> None:
     if not stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode):
         return os.unlink(name, dir_fd=fd)
-    d = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    d = _open_dir(fd, name)
     try:
         os.fchmod(d, 0o700)
         for e in os.listdir(d):
@@ -114,36 +142,18 @@ def _rm_at(fd: int, name: str) -> None:
     os.rmdir(name, dir_fd=fd)
 
 
-def _kind_at(fd: int, name: str) -> tuple:
-    """Current state of name in the dir fd, same shape as the snapshot."""
-    try:
-        st = os.lstat(name, dir_fd=fd)
-    except (FileNotFoundError, NotADirectoryError):
-        return ("absent",)
-    if stat.S_ISDIR(st.st_mode):
-        return ("dir",)
-    if stat.S_ISLNK(st.st_mode):
-        return ("link", os.readlink(name, dir_fd=fd).encode())
-    if not stat.S_ISREG(st.st_mode):
-        return ("other",)
-    try:
-        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-    except OSError:
-        return ("other",)
-    with os.fdopen(f, "rb") as fh:
-        return ("file", fh.read())
-
-
 def _keep_rejected(fd: int, name: str, aside: str) -> str:
     """Best effort: the sandbox's version of a file as <name>.rejected. Returns what to tell the user."""
-    cur = _kind_at(fd, aside)
+    cur = _state(aside, fd)
     if cur[0] not in ("file", "link"):
         return "the sandbox's version was discarded (it was not a regular file)"
+    if cur[0] == "file" and cur[2] is None:
+        return "the sandbox's version was discarded (over 1 MiB)"
     rej = name + ".rejected"
-    if _kind_at(fd, rej)[0] == "dir":
-        rej = next(r for r in (f"{name}.rejected.{i}" for i in itertools.count(1)) if _kind_at(fd, r) == ("absent",))
+    if _state(rej, fd)[0] == "dir":
+        rej = next(r for r in (f"{name}.rejected.{i}" for i in itertools.count(1)) if _state(r, fd) == ("absent",))
     try:
-        _write_at(fd, rej, cur[1])
+        _write_at(fd, rej, cur[-1] if cur[0] == "file" else cur[1])
     except OSError as e:
         return f"the sandbox's version was discarded (could not write {rej}: {e})"
     return f"the sandbox's version is in {rej}"
@@ -159,27 +169,32 @@ def restore_if_changed(root: Path, rel: str, before: list[tuple]) -> bool | str:
     try:
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         fds.append(fd)
-        for i, want in enumerate(before):
-            name, final = parts[i], i == len(parts) - 1
-            cur = _kind_at(fd, name)
+        for i, name in enumerate(parts):
+            final = i == len(parts) - 1
+            want = before[i] if i < len(before) else ("absent",)  # below an absent dir everything was absent
             if want[0] == "other":
                 break  # unreadable at start: left alone
-            if cur != want:
+            cur = _state(name, fd)
+            if not final and cur == ("dir",) and want[0] in ("dir", "absent"):
+                fd = _open_dir(fd, name)  # a real dir is fine whatever it was: only the protected file is guarded
+                fds.append(fd)
+                continue
+            if cur[:2] != want[:2]:
                 aside = _aside(fd, name) if cur[0] != "absent" else None
                 if want[0] == "link":
                     os.symlink(want[1], name, dir_fd=fd)
                 elif want[0] == "dir":
                     os.mkdir(name, 0o755, dir_fd=fd)
                 elif want[0] == "file":
-                    _write_at(fd, name, want[1])
+                    _write_at(fd, name, want[2])
                 if aside:
                     asides.append((fd, aside))
                     notes.append(_keep_rejected(fd, name, aside) if final else f"{name} was restored")
                 else:
                     notes.append("the sandbox's change was reverted" if final else f"{name} was restored")
             if want[0] != "dir" or final:
-                continue
-            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                break
+            fd = _open_dir(fd, name)
             fds.append(fd)
         # the path is restored: deleting what was moved aside is best effort
         for d, a in asides:

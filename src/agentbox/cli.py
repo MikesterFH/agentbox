@@ -193,9 +193,12 @@ def _run_guarded(s, run) -> int:
     before = {rel: guard.snapshot_state(s.project, rel) for rel in guard.PROTECTED_PATHS}
     fp_file = s.state_dir.parent / "protected.state"
     if fp_file.exists():  # a process the last session left behind (or you) may have changed them since
-        old = json.loads(fp_file.read_text())
+        try:
+            old = json.loads(fp_file.read_text())
+        except ValueError:
+            old = {}
         for rel, fp in guard.fingerprints(s.project).items():
-            if old.get(rel, fp) != fp:
+            if old.get(rel, fp) != fp or "unknown" in (fp, old.get(rel)):
                 print(f"agentbox: {rel} changed since the last session ended (by you or a process left from it)",
                       file=sys.stderr)
     for rel, b in before.items():
@@ -218,12 +221,15 @@ def _run_guarded(s, run) -> int:
                 print(f"agentbox: the sandbox changed {rel}; restored it; {note}. An edit you made on the "
                       "host during the session is reverted too (it is in the .rejected copy, if one was kept)",
                       file=sys.stderr)
-        fp_file.write_text(json.dumps(guard.fingerprints(s.project)))
         if failed:
             marker = restore_marker(s)
             marker.write_text("\n".join(failed) + "\n")
             print(f"agentbox: NOT restored, check these files, then delete {marker}:\n" + "\n".join(failed),
                   file=sys.stderr)
+        try:
+            fp_file.write_text(json.dumps(guard.fingerprints(s.project)))
+        except Exception as e:
+            print(f"agentbox: could not record the protected files' state: {e}", file=sys.stderr)
 
 
 def restore_marker(s) -> Path:
