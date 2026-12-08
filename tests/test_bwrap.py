@@ -229,3 +229,25 @@ def test_bwrap_no_ro_bind_for_symlinks_or_symlinked_parents(env):
     (s.project / "real/settings.json").write_text("{}")
     argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
     assert str(s.project / ".mcp.json") not in argv and str(s.project / ".claude/settings.json") not in argv
+
+
+def test_checkout_git_config_and_hooks_read_only(tmp_path, monkeypatch):
+    home = tmp_path / "home"; project = home / "p"; (project / ".git/modules").mkdir(parents=True)
+    (project / ".git/config").write_text("[core]\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(home / ".config/agentbox"))
+    s = resolve(load_config(home / "none.json"), project, None, "bwrap", None)
+    argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
+    ro = {argv[i + 1] for i, a in enumerate(argv) if a == "--ro-bind"}
+    g = project / ".git"
+    assert {str(g / "config"), str(g / "hooks"), str(g / "modules")} <= ro  # core.fsmonitor, hooks run by host git
+    assert (g / "hooks").is_dir()  # created, so the sandbox cannot add one
+    assert argv.index(str(g / "hooks")) > argv.index("--bind")  # mounted over the writable project
+
+
+def test_symlinked_git_hooks_refused(tmp_path, monkeypatch):
+    home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
+    (project / ".git/hooks").symlink_to(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(ValueError, match="symlink"):
+        resolve(load_config(home / "none.json"), project, None, "bwrap", None)

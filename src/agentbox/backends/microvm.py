@@ -73,6 +73,8 @@ def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: l
 
 
 # shortcut: protected project files are guarded by the guard.py backstop only; the guest session runs as root.
+# So are .git/config and the hooks: host git running during the session (an editor's `git status`) sees what
+# the guest wrote until the session ends; .git/modules is not covered. A read-only share would close both.
 # Move it to an unprivileged user and bind the paths read-only if the backstop ever proves insufficient.
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
     run = runtime_dir(session)

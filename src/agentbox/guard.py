@@ -17,8 +17,17 @@ import stat
 import sys
 from pathlib import Path
 
+# Hooks host git runs; a hook is also run when core.hooksPath is unset, so all of them.
+GIT_HOOKS = ("applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+             "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
+             "pre-push", "pre-receive", "update", "proc-receive", "post-receive", "post-update",
+             "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate",
+             "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+             "post-index-change")
+# Host git reads .git/config (core.fsmonitor, core.hooksPath, filters run commands) and runs the hooks.
 PROTECTED_PATHS = ("agentbox.nix", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
-                   ".github/mcp.json", "opencode.json", ".pi/mcp.json")
+                   ".github/mcp.json", "opencode.json", ".pi/mcp.json", ".git/config", ".git/config.worktree",
+                   *(f".git/hooks/{h}" for h in GIT_HOOKS))
 
 
 def linked_component(root: Path, rel: str) -> Path | None:
@@ -281,7 +290,9 @@ def enter(key: Path, take) -> tuple:
             fcntl.flock(active, fcntl.LOCK_SH)  # nobody holds it exclusive outside guard.lock
             return active, ast.literal_eval(state.read_text())
         before = take()
-        state.write_text(repr(before))
+        tmp = key / f".guard.state.{os.getpid()}"
+        tmp.write_text(repr(before))
+        os.replace(tmp, state)  # never half written, even if this process dies here
         fcntl.flock(active, fcntl.LOCK_SH)
         return active, before
 

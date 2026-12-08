@@ -92,6 +92,7 @@ def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | 
     b = _pick("backend", backend or cfg.default_backend, BACKENDS)
     m = _pick("mode", mode or cfg.default_mode, MODES)
     state = project_state(project) / h
-    from .worktree import detect
+    from .worktree import checkout_read_only, detect
+    checkout_read_only(project)  # a symlink in .git is refused here, before anything starts
     return Session(project, HARNESSES[h], b, m, state, cfg.litellm if "litellm" in HARNESSES[h].providers else None,
                    cfg.home_seed, worktree=detect(project))

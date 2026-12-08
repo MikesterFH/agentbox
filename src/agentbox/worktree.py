@@ -61,3 +61,19 @@ def _no_symlinks(wt: Worktree) -> None:
     for p in [*read_only(wt)[0], *read_only(wt)[1]]:
         if p.is_symlink():
             raise ValueError(f"{p} is a symlink; a worktree's git paths must be plain to mount them read-only")
+
+
+def checkout_read_only(project: Path) -> list[Path]:
+    """A normal checkout's git dirs host git runs or reads config from, besides the protected files:
+    hooks/ (created if absent, so the sandbox cannot add it), and modules/ (submodules) and worktrees/
+    (the other worktrees' config) when present. Raises ValueError if one is a symlink.
+    shortcut: a submodule with its own .git dir in the work tree (pre-1.7.8 layout) is not covered."""
+    g = project / ".git"
+    if g.is_symlink() or not g.is_dir():
+        return []
+    (g / "hooks").mkdir(exist_ok=True)
+    out = [p for p in (g / "hooks", g / "modules", g / "worktrees") if p.exists() or p.is_symlink()]
+    for p in out:
+        if p.is_symlink():
+            raise ValueError(f"{p} is a symlink; a checkout's git paths must be plain to mount them read-only")
+    return out

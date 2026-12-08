@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ..config import Session
 from ..guard import PROTECTED_PATHS, plain_file
+from ..worktree import checkout_read_only
 from ..harness import harness_command
 from . import sandbox_env
 from .bwrap import sandbox_path
@@ -66,6 +67,7 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_p
         *(f'(allow network-bind network-inbound (local ip "localhost:{p}"))\n'
           f'(allow network-outbound (remote ip "localhost:{p}"))' for p in local_ports),
         *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if plain_file(project, rel)),
+        *(f"(deny file-write* (subpath {_q(p)}))" for p in checkout_read_only(project)),
     ]) + "\n"
 
 

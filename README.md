@@ -102,8 +102,12 @@ must lie outside the project and not contain it); any other `.git` file is
 treated like a normal checkout. Objects and refs of the main repo are
 writable, as they are for any worktree. Not covered: submodules of the
 worktree itself (`<git dir>/worktrees/<name>/modules`). Not supported on
-microvm yet. In a normal checkout `.git/` is part of the project and not
-guarded.
+microvm yet. In a normal checkout `.git/config`, `.git/config.worktree` and
+the hooks are protected files (below), and with bwrap `.git/hooks/`,
+`.git/modules/` and `.git/worktrees/` are read-only (seatbelt: not writable),
+so git on the host (an editor's `git status`, a commit) never runs a command
+the sandbox put there; git commands in the sandbox that write config
+(`git config`, `git push -u`) fail. A symlink there is refused.
 
 Credentials live in `~/.config/agentbox/secrets/` (0600), the proxy CA in
 `~/.config/agentbox/ca/`; only the CA certificate enters a sandbox. Session
@@ -162,7 +166,8 @@ integration's hosts, with that header and method rules.
 
 The sandbox cannot change `agentbox.nix` or a harness's project-scope config
 (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
-`.github/mcp.json`, `opencode.json`, `.pi/mcp.json`). With bwrap an existing
+`.github/mcp.json`, `opencode.json`, `.pi/mcp.json`), nor `.git/config`,
+`.git/config.worktree` or a git hook. With bwrap an existing
 one is mounted read-only (at the project's host path), so the write fails. The microvm guest runs as root
 and seatbelt cannot protect a file that does not exist yet, so there (and for
 a file the session creates) the backstop applies: after the session agentbox
@@ -174,6 +179,10 @@ directory and refuses to start until you have checked the listed files and
 deleted it. On macOS (seatbelt) a process that calls `setsid` can outlive the
 session and write later; the next start warns about protected files changed
 since the last session ended.
+
+On microvm the backstop is the only guard: until the session ends, git on the
+host sees a `.git/config` or hook the guest wrote, and `.git/modules/` is not
+covered.
 
 An `agentbox.nix` in a subdirectory (it configures a session started there)
 gets the backstop too, so does one the sandbox creates anywhere in the project.

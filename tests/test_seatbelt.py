@@ -117,3 +117,9 @@ def test_run_group_continues_instead_of_suspending_on_ttin(tmp_path, monkeypatch
     monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))
     assert seatbelt.run_group(["sh", "-c", "kill -TTIN $$; exit 3"], dict(os.environ), tmp_path, grace=0.1) == 3
     assert suspended == []
+
+
+def test_checkout_git_hooks_not_writable(tmp_path):
+    (tmp_path / "p/.git").mkdir(parents=True)
+    sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
+    assert f'(deny file-write* (subpath "{tmp_path}/p/.git/hooks"))' in sb
