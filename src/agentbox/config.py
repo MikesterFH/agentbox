@@ -33,6 +33,7 @@ class Session:
     litellm: dict | None = None
     home_seed: Path | None = None
     build: Any = None  # config_eval.Build: tools, harness args/env and policy for this session
+    worktree: Any = None  # worktree.Worktree: the project's git dirs when it is a linked worktree
 
 
 def default_config_path() -> Path:
@@ -67,8 +68,15 @@ def _pick(name: str, value: str, allowed) -> str:
     return value
 
 
+# Where the sandboxes mount their own things; the project, mounted at its host path, may not sit there.
+RESERVED = ("/nix", "/proc", "/dev", "/run/agentbox", "/home/agent", "/work")
+
+
 def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | None, mode: str | None) -> Session:
     project = Path(project).resolve()  # the config key and the mount use the same real path
+    if project == Path("/") or any(project.is_relative_to(r) for r in RESERVED):
+        raise ValueError(f"{project} cannot be mounted at its host path in a sandbox; "
+                         f"move it out of {', '.join(RESERVED)}")
     from .secrets import config_dir
     for private in (config_dir(), Path.home() / ".local/state/agentbox"):
         if private.resolve().is_relative_to(project):
@@ -80,5 +88,6 @@ def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | 
     m = _pick("mode", mode or cfg.default_mode, MODES)
     key = hashlib.sha256(str(project).encode()).hexdigest()[:16]
     state = Path.home() / ".local/state/agentbox" / key / h
+    from .worktree import detect
     return Session(project, HARNESSES[h], b, m, state, cfg.litellm if "litellm" in HARNESSES[h].providers else None,
-                   cfg.home_seed)
+                   cfg.home_seed, worktree=detect(project))

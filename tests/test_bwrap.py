@@ -44,8 +44,11 @@ def test_isolation_flags(env):
     _, s, argv = env
     for flag in ("--unshare-all", "--die-with-parent", "--new-session", "--clearenv"):
         assert flag in argv
-    i = argv.index(str(s.project))
-    assert argv[i - 1] == "--bind" and argv[i + 1] == "/work"
+    i = argv.index("--bind", argv.index("/home/agent"))
+    assert argv[i:i + 3] == ["--bind", str(s.project), str(s.project)]  # the host path, as a host orchestrator sees it
+    j = argv.index("/work")
+    assert argv[j - 2:j] == ["--symlink", str(s.project)]
+    assert argv[argv.index("--chdir") + 1] == str(s.project)
 
 
 def test_two_projects_two_sockets(tmp_path, monkeypatch):
@@ -206,10 +209,13 @@ def test_bwrap_ro_binds_existing_project_file(env):
     (s.project / ".claude").mkdir()
     (s.project / ".claude/settings.json").write_text("{}")
     argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
+    bind = argv.index(str(s.project)) + 1  # the project's own bind (source, mount point)
     for rel in ("agentbox.nix", ".claude/settings.json"):
-        i = argv.index(f"/work/{rel}")
-        assert argv[i - 2:i] == ["--ro-bind", str(s.project / rel)] and i > argv.index("/work")
-    assert "/work/.mcp.json" not in argv
+        i = argv.index("--ro-bind", bind)
+        while argv[i + 1] != str(s.project / rel):
+            i = argv.index("--ro-bind", i + 1)
+        assert argv[i:i + 3] == ["--ro-bind", str(s.project / rel), str(s.project / rel)]  # under the host path
+    assert str(s.project / ".mcp.json") not in argv
 
 
 def test_bwrap_no_ro_bind_for_symlinks_or_symlinked_parents(env):
@@ -219,4 +225,4 @@ def test_bwrap_no_ro_bind_for_symlinks_or_symlinked_parents(env):
     (s.project / ".claude").symlink_to("real")
     (s.project / "real/settings.json").write_text("{}")
     argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
-    assert "/work/.mcp.json" not in argv and "/work/.claude/settings.json" not in argv
+    assert str(s.project / ".mcp.json") not in argv and str(s.project / ".claude/settings.json") not in argv

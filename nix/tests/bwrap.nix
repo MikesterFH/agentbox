@@ -31,7 +31,7 @@ pkgs.testers.nixosTest {
     virtualisation.memorySize = 2048;
     networking.hosts."127.0.0.1" = hosts;
     users.users.alice = { isNormalUser = true; };
-    environment.systemPackages = [ agentbox ];
+    environment.systemPackages = [ agentbox pkgs.git ];
     systemd.services.stub = {
       wantedBy = [ "multi-user.target" ];
       script = "${pkgs.python3}/bin/python3 ${./stub-upstream.py} ${pki}/cert.pem ${pki}/key.pem /tmp/stub.log";
@@ -56,6 +56,12 @@ pkgs.testers.nixosTest {
     assert "FAIL" not in out, out
     assert out.count("ok ") >= 9, out
     assert "-> 200" in out, "placeholder request did not reach the upstream"
+
+    # #6: a host orchestrator's launch wrap: host path, harness on PATH, stdio passed through unchanged
+    assert alice(f"{ab('base')} shell --backend bwrap proj -- pwd").strip() == "/home/alice/proj"
+    alice(f"{ab('base')} shell --backend bwrap proj -- claude --version")
+    alice("head -c 262144 /dev/urandom > rt.in")  # binary, newlines included
+    alice(f"{ab('base')} shell --backend bwrap proj -- cat < rt.in > rt.out 2> rt.err && cmp rt.in rt.out")
 
     seen = machine.succeed("cat /tmp/stub.log")
     print(seen)
@@ -122,6 +128,21 @@ pkgs.testers.nixosTest {
     alice('echo >> customer/agentbox.nix; echo "# host edit" >> customer/agentbox.nix')
     out = alice(f"{ab('customer')} shell customer -- true 2>&1")
     assert "agentbox.nix changed since the last run" in out and "+# host edit" in out, out
+
+    # #8: a linked worktree; git works inside, the shared hooks/ and config stay as they were
+    g = "git -c user.name=t -c user.email=t@t"
+    alice(f"git init -q -b main main && cd main && {g} commit -q --allow-empty -m init && git worktree add -q ../wt -b feat")
+    out = alice(f"{ab('base')} shell wt -- sh -c \"git status --short && {g} commit -q --allow-empty -m from-sandbox && git log --oneline\"")
+    assert "from-sandbox" in out, out
+    assert "from-sandbox" in alice("git -C main log --oneline feat")
+    st, out = machine.execute("su - alice -c '" + ab("base") + " shell wt -- sh -c \"echo evil > \\$(git rev-parse --git-common-dir)/hooks/post-commit\" 2>&1'")
+    assert st != 0 and "Read-only file system" in out, (st, out)
+    st, out = machine.execute("su - alice -c '" + ab("base") + " shell wt -- git config core.hooksPath /tmp 2>&1'")
+    assert st != 0, out
+    st, out = machine.execute("su - alice -c '" + ab("base") + " shell wt -- sh -c \"echo gitdir: /tmp > .git\" 2>&1'")
+    assert st != 0 and "Read-only file system" in out, (st, out)  # the worktree's .git file cannot be repointed
+    alice("test ! -e main/.git/hooks/post-commit && ! git -C main config core.hooksPath")
+    assert alice(f"{ab('base')} shell main -- git log --oneline").count("init") == 1  # a normal checkout as before
 
     # LiteLLM for pi: company CA from caFile (no AGENTBOX_UPSTREAM_CA), models from /v1/models
     alice("install -m 600 ${litellmConfig} .config/agentbox/config.json")

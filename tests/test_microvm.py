@@ -75,3 +75,13 @@ def test_runner_env_overrides_build(setup, monkeypatch):
     home, s, ca, run = setup
     monkeypatch.setenv("AGENTBOX_VM_RUNNER", "/x/override")
     assert microvm_cmd(s, run)["runner"] == ["/x/override/bin/microvm-run"]
+
+
+def test_guest_sees_the_project_at_its_host_path(setup):
+    home, s, ca, run = setup
+    s = dataclasses.replace(s, project=home / "dev/my project")
+    prepare(s, run, home / "proxy.sock", ca, ["pwd"])
+    start = (s.state_dir / ".agentbox/start").read_text()
+    q = f"'{s.project}'"
+    assert f"mkdir -p {q}\n/run/current-system/sw/bin/mount --bind /work {q}\ncd {q}\n" in start
+    assert start.index("mount --bind") < start.index("pwd")

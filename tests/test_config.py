@@ -75,3 +75,18 @@ def test_home_seed_reaches_the_session(home):
     cfg = load_config(write(home, {"homeSeed": "/seed"}))
     assert resolve(cfg, home, None, None, None).home_seed == Path("/seed")
     assert resolve(load_config(home / "missing.json"), home, None, None, None).home_seed is None
+
+
+@pytest.mark.parametrize("path", ["/nix/store/x", "/home/agent", "/home/agent/proj", "/run/agentbox/p", "/proc/1",
+                                  "/dev/shm/p", "/work", "/work/p", "/"])
+def test_project_may_not_sit_where_the_sandbox_mounts_its_own(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)  # these paths need not exist here
+    with pytest.raises(ValueError, match="cannot be mounted at its host path"):
+        resolve(load_config(tmp_path / "none.json"), Path(path), None, "bwrap", None)
+
+
+def test_project_below_tmp_or_a_home_is_fine(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home/agentx").mkdir(parents=True)  # a prefix of a reserved name is not inside it
+    assert resolve(load_config(tmp_path / "none.json"), tmp_path / "home/agentx", None, "bwrap", None)

@@ -8,7 +8,8 @@ A company LiteLLM gateway can be a provider too.
 
 ## What it protects against
 
-- **Accidents:** the agent sees the project (read-write at `/work`) and its
+- **Accidents:** the agent sees the project (read-write at its host path,
+  also reachable as `/work`) and its
   own per-project home, nothing else: no real `$HOME`, `~/.ssh`, ssh-agent,
   git credentials, Docker, X11/Wayland or D-Bus.
 - **Exfiltration:** neither the agent nor code it runs (tests, `postinstall`,
@@ -59,6 +60,35 @@ agentbox login <integration> [DIR]                     # a project's or the glob
 agentbox build [--backend B] DIR                       # only build the session image (warms the store)
 agentbox doctor                                        # backends, logins, config files, integrations
 ```
+
+### As a launch command for an orchestrator
+
+`agentbox shell DIR -- CMD...` is meant to wrap what a host orchestrator (such
+as Paseo) starts: the project is mounted at its host path, so the
+orchestrator's `cwd`, diffs and file paths are the same inside, and stdin,
+stdout and stderr pass through unchanged. A harness command (`claude` with
+the orchestrator's arguments) is on `PATH` and logs in through the proxy like
+`agentbox run`; the sandbox holds only placeholders. A project below `/nix`,
+`/proc`, `/dev`, `/run/agentbox`, `/home/agent` or `/work` is refused. On the
+microvm backend the guest's stdio is its serial console, so a binary protocol
+is not guaranteed to pass unchanged there yet.
+
+### Git worktrees
+
+When the project is a linked worktree (`git worktree add`), the main repo's
+git dir is mounted at its host path too, so git works inside. What git on
+the host runs or reads config from stays read-only: the shared `hooks/`,
+`config` and `config.worktree`, `modules/` (the main checkout's submodules),
+the other worktrees' dirs, this worktree's `config.worktree` and its `.git`
+file. Absent ones are created empty first; a symlink there is refused. Only
+the layout git itself writes counts (the back-pointer in
+`<git dir>/worktrees/<name>/gitdir` must name this worktree, and the git dir
+must lie outside the project and not contain it); any other `.git` file is
+treated like a normal checkout. Objects and refs of the main repo are
+writable, as they are for any worktree. Not covered: submodules of the
+worktree itself (`<git dir>/worktrees/<name>/modules`). Not supported on
+microvm yet. In a normal checkout `.git/` is part of the project and not
+guarded.
 
 Credentials live in `~/.config/agentbox/secrets/` (0600), the proxy CA in
 `~/.config/agentbox/ca/`; only the CA certificate enters a sandbox. Session
@@ -118,7 +148,7 @@ integration's hosts, with that header and method rules.
 The sandbox cannot change `agentbox.nix` or a harness's project-scope config
 (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
 `.github/mcp.json`, `opencode.json`, `.pi/mcp.json`). With bwrap an existing
-one is mounted read-only, so the write fails. The microvm guest runs as root
+one is mounted read-only (at the project's host path), so the write fails. The microvm guest runs as root
 and seatbelt cannot protect a file that does not exist yet, so there (and for
 a file the session creates) the backstop applies: after the session agentbox
 restores the file, or removes the new one, and keeps the sandbox's version as

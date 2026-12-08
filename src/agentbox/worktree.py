@@ -1,0 +1,63 @@
+"""Linked git worktrees: the main repo's git dir, which git in the sandbox needs too."""
+import os
+from pathlib import Path
+from typing import NamedTuple
+
+
+class Worktree(NamedTuple):
+    common: Path  # the main repo's git dir, shared by all its worktrees
+    gitdir: Path  # this worktree's own: <common>/worktrees/<name>
+
+
+def detect(project: Path) -> Worktree | None:
+    """The worktree's git dirs when project is one made by `git worktree add`, else None.
+    The .git file is project content (a sandbox may have written it), so only the layout git itself
+    leaves counts: <common>/worktrees/<name> with a back-pointer to this .git file, a common dir with
+    HEAD and objects/, and the common dir apart from the project (else a sandbox could build it
+    there and have its next session bind the project read-write over the read-only protected files).
+    Prepares the paths read_only() names; raises ValueError if one is a symlink."""
+    dotgit = project / ".git"
+    if dotgit.is_symlink() or not dotgit.is_file():
+        return None
+    text = dotgit.read_text(errors="replace").strip()
+    if not text.startswith("gitdir:"):
+        return None
+    gitdir = Path(os.path.realpath(project / text.removeprefix("gitdir:").strip()))
+    try:
+        common = Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
+        back = Path(os.path.realpath(gitdir / (gitdir / "gitdir").read_text().strip()))  # may be relative to gitdir
+    except OSError:
+        return None
+    if gitdir.parent != common / "worktrees" or back != dotgit:
+        return None
+    if common.is_relative_to(project) or project.is_relative_to(common):
+        return None
+    if not (common / "HEAD").is_file() or not (common / "objects").is_dir():
+        return None
+    wt = Worktree(common, gitdir)
+    _no_symlinks(wt)
+    # Absent: created empty (git ignores all three then), so the sandbox cannot add them either.
+    (common / "hooks").mkdir(exist_ok=True)
+    for f in (common / "config.worktree", gitdir / "config.worktree"):
+        f.touch(exist_ok=True)
+    _no_symlinks(wt)  # one planted between the check and the mkdir/touch
+    return wt
+
+
+def read_only(wt: Worktree) -> tuple[list[Path], list[Path]]:
+    """What host git runs or reads config from: the sandbox must not change these. Mounted in order:
+    the first list over the writable common dir, then the own gitdir writable again (it lies in
+    worktrees/, which holds the other worktrees' state), then the second list over that.
+    modules/ holds the main checkout's submodules.
+    shortcut: submodules of this worktree (<gitdir>/modules) stay writable, like .git/ of a normal
+    checkout; mount them read-only once agents work in submodules."""
+    c = wt.common
+    return ([c / "hooks", c / "config", c / "config.worktree", *([c / "modules"] if (c / "modules").exists() else []),
+             c / "worktrees"],
+            [wt.gitdir / "config.worktree"])
+
+
+def _no_symlinks(wt: Worktree) -> None:
+    for p in [*read_only(wt)[0], *read_only(wt)[1]]:
+        if p.is_symlink():
+            raise ValueError(f"{p} is a symlink; a worktree's git paths must be plain to mount them read-only")

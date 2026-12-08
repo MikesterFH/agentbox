@@ -33,15 +33,27 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
           "--ro-bind", str(ca_cert), "/run/agentbox/ca.pem",
           "--bind", str(session.state_dir), "/home/agent"]
     if work_files is None:
-        a += ["--bind", str(session.project), "/work"]
+        # At its host path, so a host orchestrator's cwd, diffs and file paths match; /work stays as a link.
+        # After the /tmp tmpfs, so a project below /tmp is mounted over it.
+        w = str(session.project)
+        a += ["--bind", w, w, "--symlink", w, "/work"]
         for rel in PROTECTED_PATHS:  # a missing file is covered by the backstop: a placeholder would be created on the host
             if plain_file(session.project, rel):
-                a += ["--ro-bind", str(session.project / rel), f"/work/{rel}"]
+                a += ["--ro-bind", str(session.project / rel), str(session.project / rel)]
+        if session.worktree:  # git needs the main repo's git dir too, at its host path
+            from ..worktree import read_only
+            over_common, over_own = read_only(session.worktree)
+            mounts = [("--bind", session.worktree.common), *(("--ro-bind", p) for p in over_common),
+                      ("--bind", session.worktree.gitdir), *(("--ro-bind", p) for p in over_own),
+                      ("--ro-bind", session.project / ".git")]  # else the sandbox repoints it at a git dir of its own
+            for flag, p in mounts:
+                a += [flag, str(p), str(p)]
     else:
+        w = "/work"
         a += ["--tmpfs", "/work"]
         for f in work_files:
             a += ["--ro-bind", str(f), f"/work/{f.name}"]
-    a += ["--chdir", "/work"]
+    a += ["--chdir", w]
     cache_env = {}
     if cache is not None:
         cache.mkdir(parents=True, exist_ok=True)

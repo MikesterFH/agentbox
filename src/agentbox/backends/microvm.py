@@ -25,6 +25,10 @@ def runtime_dir(session: Session) -> Path:
 
 def microvm_cmd(session: Session, run: Path) -> dict[str, list]:
     """The virtiofsd daemons and the VM runner for one session (all started with cwd = run)."""
+    if session.worktree:
+        # shortcut: no share for a worktree's shared git dir (a third virtiofsd never connected in CI);
+        # add one, with hooks/ and config read-only, once the microvm backend is in use.
+        raise MicrovmError("git worktrees are not supported by the microvm backend yet; use --backend bwrap")
     runner = os.environ.get("AGENTBOX_VM_RUNNER") or (session.build and session.build.vm)  # the env var is a test override
     if not runner:
         raise MicrovmError("no microVM image was built for this session")
@@ -52,12 +56,15 @@ def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: l
     for stale in run.glob("*.sock"):  # from a crashed session; would satisfy the readiness wait
         stale.unlink()
     env = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in sandbox_env(session).items())
+    w = shlex.quote(str(session.project))
     session.state_dir.mkdir(parents=True, exist_ok=True)
     # The home share is guest-writable: write without following anything the guest planted.
     write_home_files(session.state_dir, {
         ".agentbox/ca.pem": Path(ca_cert).read_text(),
         ".agentbox/env": env,
-        ".agentbox/start": ". /run/agentbox/env\ncd /work\n" + shlex.join(cmd) + "\necho $? > /home/agent/.agentbox-exit\n",
+        # The project at its host path too (the guest runs as root), so a host orchestrator's paths match.
+        ".agentbox/start": f". /run/agentbox/env\nmkdir -p {w}\n/run/current-system/sw/bin/mount --bind /work {w}\ncd {w}\n" + shlex.join(cmd)
+                           + "\necho $? > /home/agent/.agentbox-exit\n",
     })
     # cloud-hypervisor maps the guest's connect to host port 8080 onto <vsock socket>_8080.
     link = run / "notify.vsock_8080"
