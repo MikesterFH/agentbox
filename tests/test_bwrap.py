@@ -294,3 +294,12 @@ def test_planted_commondir_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     with pytest.raises(ValueError, match="commondir"):
         resolve(load_config(home / "none.json"), project, None, "bwrap", None)
+
+
+def test_fifo_commondir_refused_without_blocking(tmp_path, monkeypatch):
+    import os
+    home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
+    os.mkfifo(project / ".git/commondir")  # a microvm guest's, left by a session that died before its restore
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(ValueError, match="commondir"):
+        resolve(load_config(home / "none.json"), project, None, "bwrap", None)

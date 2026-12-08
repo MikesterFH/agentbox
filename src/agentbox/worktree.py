@@ -73,7 +73,7 @@ def _pin_commondir(g: Path) -> None:
     """Git reads <gitdir>/commondir if present and takes config and hooks from there. "." keeps them in g
     (git behaves as without it) and gives a file to mount read-only, so the sandbox cannot plant one."""
     cd = g / "commondir"
-    if cd.is_symlink() or (cd.exists() and cd.read_text().strip() != "."):
+    if cd.is_symlink() or (cd.exists() and (not cd.is_file() or cd.read_text().strip() != ".")):  # a FIFO would block the read
         raise ValueError(f"{cd} points git at another dir's config and hooks; remove it if you did not add it")
     if not cd.exists():
         cd.write_text(".\n")
