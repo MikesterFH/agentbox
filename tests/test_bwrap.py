@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -59,6 +60,8 @@ def test_two_projects_two_sockets(tmp_path, monkeypatch):
     b = resolve(cfg, tmp_path / "b", None, "bwrap", None)
     assert socket_path(a) != socket_path(b)
     assert len(str(socket_path(a))) < 100  # sun_path limit
+    # one per session: several run on one project at once
+    assert socket_path(a).name.endswith(f"-{os.getpid()}.sock")
 
 
 def _build(tmp_path, name, args, env, skipped=()):

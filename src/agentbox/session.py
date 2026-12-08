@@ -24,7 +24,9 @@ def socket_path(session: Session) -> Path:
     base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/agentbox-{os.getuid()}") / "agentbox"
     base.mkdir(parents=True, exist_ok=True)
     base.chmod(0o700)
-    return base / f"{session.state_dir.parent.name}-{session.harness.name}.sock"
+    # One per session (pid): bwrap and seatbelt sessions run side by side on one project.
+    # shortcut: a SIGKILLed session leaves its socket (and .ready file) behind; sweep stale pids if they pile up.
+    return base / f"{session.state_dir.parent.name}-{session.harness.name}-{os.getpid()}.sock"
 
 
 def socat_log(session: Session) -> Path:
@@ -131,11 +133,15 @@ def neutralise_keys(state: Path, files: dict[str, tuple[str, ...]]) -> None:
 
 
 @contextlib.contextmanager
-def session_lock(session: Session):
+def session_lock(session: Session, exclusive: bool | None = None):
+    """Several bwrap/seatbelt sessions may share a project (an orchestrator opens agents and terminals
+    side by side); a microvm session (its runtime dir is per project) or prefetch runs alone."""
+    if exclusive is None:
+        exclusive = session.backend == "microvm"
     session.state_dir.parent.mkdir(parents=True, exist_ok=True)
     with open(session.state_dir.parent / f"{session.harness.name}.lock", "w") as f:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError(f"an agentbox session for {session.project} ({session.harness.name}) is already running")
         yield
@@ -175,22 +181,34 @@ def proxy_env(session: Session, providers: tuple[str, ...], mode: str) -> dict[s
 
 
 def run_session(session: Session, cmd: list[str], launch,
-                providers: tuple[str, ...] | None = None, mode: str | None = None) -> int:
+                providers: tuple[str, ...] | None = None, mode: str | None = None,
+                exclusive: bool | None = None) -> int:
     """launch(session, sock, ca_cert, cmd) runs the sandbox and returns its exit code.
     providers/mode override the session's proxy policy (prefetch: registries, no provider)."""
     providers = session.harness.providers if providers is None else providers
     mode = mode or session.mode
-    with session_lock(session):
+    with session_lock(session, exclusive):
         return _run_locked(session, cmd, launch, providers, mode)
 
 
 def _run_locked(session, cmd, launch, providers, mode) -> int:
     session.state_dir.mkdir(parents=True, exist_ok=True)
-    neutralise(session.state_dir, NEUTRALISE[session.harness.name])
-    neutralise_keys(session.state_dir, NEUTRALISE_KEYS[session.harness.name])
-    # The harness's own files (placeholder credentials) win over the seed.
-    write_home_files(session.state_dir, {**seed_files(session.home_seed),
-                                         **home_files_for(session.harness, session.litellm)})
+    # Sessions starting side by side rewrite the shared home (and the CA bundle) one at a time.
+    # shortcut: a starting session still rewrites the home a running one uses (drops its plugins,
+    # MCP servers); give each concurrent session its own home if that bites.
+    # A company CA (LiteLLM's caFile) and, in tests, a stub upstream's CA: added to the public ones.
+    extra = [p for p in ((session.litellm or {}).get("caFile"), os.environ.get("AGENTBOX_UPSTREAM_CA")) if p]
+    bundle = None
+    with open(session.state_dir.parent / f"{session.harness.name}.setup.lock", "w") as setup:
+        fcntl.flock(setup, fcntl.LOCK_EX)
+        if extra:
+            from .litellm import ca_bundle
+            bundle = ca_bundle(extra, session.state_dir.parent / "upstream-ca.pem")
+        neutralise(session.state_dir, NEUTRALISE[session.harness.name])
+        neutralise_keys(session.state_dir, NEUTRALISE_KEYS[session.harness.name])
+        # The harness's own files (placeholder credentials) win over the seed.
+        write_home_files(session.state_dir, {**seed_files(session.home_seed),
+                                             **home_files_for(session.harness, session.litellm)})
     ca_cert = ensure_ca()
     sock = socket_path(session)
     sock.unlink(missing_ok=True)
@@ -200,13 +218,9 @@ def _run_locked(session, cmd, launch, providers, mode) -> int:
             # lazy: no upstream connection (or DNS lookup) before the addon has decided
             "--set", "connection_strategy=lazy",
             "--set", f"confdir={config_dir() / 'ca'}", "-s", str(Path(__file__).with_name("proxy_script.py"))]
-    # A company CA (LiteLLM's caFile) and, in tests, a stub upstream's CA: added to the public ones.
-    extra = [p for p in ((session.litellm or {}).get("caFile"), os.environ.get("AGENTBOX_UPSTREAM_CA")) if p]
-    if extra:
-        from .litellm import ca_bundle
-        bundle = ca_bundle(extra, session.state_dir.parent / "upstream-ca.pem")
+    if bundle:
         mitm += ["--set", f"ssl_verify_upstream_trusted_ca={bundle}"]
-    ready = session.state_dir.parent / f"{session.harness.name}.ready"
+    ready = session.state_dir.parent / f"{session.harness.name}-{os.getpid()}.ready"
     ready.unlink(missing_ok=True)
     procs = [subprocess.Popen(mitm, env={**proxy_env(session, providers, mode), "AGENTBOX_READY": str(ready)})]
     try:
@@ -226,3 +240,4 @@ def _run_locked(session, cmd, launch, providers, mode) -> int:
         for p in procs:
             p.wait()
         sock.unlink(missing_ok=True)
+        ready.unlink(missing_ok=True)

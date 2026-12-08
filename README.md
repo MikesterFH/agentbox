@@ -73,6 +73,21 @@ the orchestrator's arguments) is on `PATH` and logs in through the proxy like
 microvm backend the guest's stdio is its serial console, so a binary protocol
 is not guaranteed to pass unchanged there yet.
 
+Several bwrap or seatbelt sessions may run on one project at once (agents
+and terminals side by side), sharing its sandbox home; a microvm session or
+`agentbox prefetch` runs alone. Paths the orchestrator passes must exist in
+the sandbox: the project, `/nix/store` and `/tmp`, not the host's `~` or
+`/run/current-system` (so the command is `claude`, not the host's
+`~/.local/bin/claude`, and a shell is a `/nix/store` path).
+
+`paseo-plugin/` is a [Paseo](https://paseo.sh) plugin (Paseo ≥ 0.17.5) that
+wraps every agent, terminal and workspace setup/teardown command in
+`agentbox shell <cwd> --`. It takes the binary from `$AGENTBOX` (an absolute
+path) and fails the launch when that is missing or not executable; there is
+no unsandboxed fallback. A plugin that does not load runs no hook at all, so
+the daemon should not find a usable `claude` or shell outside the sandbox
+either (the homelab Paseo module does this).
+
 ### Git worktrees
 
 When the project is a linked worktree (`git worktree add`), the main repo's

@@ -88,15 +88,24 @@ def test_project_containing_agentbox_config_refused(tmp_path, monkeypatch):
         resolve(load_config(tmp_path / "none"), tmp_path, None, None, None)
 
 
-# 6 one session per project and harness
-def test_second_session_on_same_project_refused(tmp_path, monkeypatch):
+# 6 one session per project and harness on microvm (its runtime dir is per project); bwrap and seatbelt
+# run several at once (an orchestrator opens agents and terminals in one project)
+def test_second_session_on_same_project_refused_on_microvm_only(tmp_path, monkeypatch):
     from agentbox.session import session_lock
     monkeypatch.setenv("HOME", str(tmp_path / "h"))
     (tmp_path / "p").mkdir()
-    s = resolve(load_config(tmp_path / "none"), tmp_path / "p", None, "bwrap", None)
-    with session_lock(s):
+    vm = resolve(load_config(tmp_path / "none"), tmp_path / "p", None, "microvm", None)
+    with session_lock(vm):
         with pytest.raises(RuntimeError, match="already running"):
-            with session_lock(s):
+            with session_lock(vm):
+                pass
+    bw = resolve(load_config(tmp_path / "none"), tmp_path / "p", None, "bwrap", None)
+    with session_lock(bw), session_lock(bw):
+        with pytest.raises(RuntimeError, match="already running"):
+            with session_lock(vm):
+                pass
+        with pytest.raises(RuntimeError, match="already running"):  # prefetch fills the cache alone
+            with session_lock(bw, exclusive=True):
                 pass
 
 

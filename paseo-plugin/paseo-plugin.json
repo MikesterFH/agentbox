@@ -1,0 +1,1 @@
+{ "id": "agentbox", "name": "agentbox", "description": "Runs every agent and terminal in the agentbox sandbox", "requirements": { "paseo": ">=0.17.5" } }

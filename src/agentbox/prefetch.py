@@ -50,7 +50,7 @@ def prefetch(session: Session) -> int:
     return run_session(session, ["bash", "-c", script],
                        lambda s, sock, ca, cmd: subprocess.call(bwrap_argv(s, sock, ca, [], cmd, work_files=files,
                                                                            cache=cache_dir(s), cache_writable=True)),
-                       providers=(), mode="registries")
+                       providers=(), mode="registries", exclusive=True)  # it writes the cache
 
 
 def main(args) -> int:

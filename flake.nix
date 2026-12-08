@@ -35,6 +35,9 @@
       checks = forAll (pkgs:
         let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in
         { pytest = agentbox;
+          paseo-plugin = pkgs.runCommand "paseo-plugin-test" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+            node --experimental-strip-types --test ${./paseo-plugin}/server/wrap.test.ts && touch $out
+          '';
           config-lib = import ./nix/tests/config-lib.nix { inherit pkgs nixpkgs; };
           # LiteLLM settings reach config.json; without them the key is absent.
           hm-litellm = let
