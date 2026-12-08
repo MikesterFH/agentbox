@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from ..config import Session
-from ..guard import PROTECTED_PATHS, plain_file
+from ..guard import PROTECTED_PATHS, plain_file, protected_parents
 from . import sandbox_env
 
 INNER = ("socat TCP-LISTEN:8080,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agentbox/proxy.sock 2>/dev/null & "
@@ -42,6 +42,8 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
         g = session.project / ".git"
         if g.is_dir() and not g.is_symlink():  # a mount point: the sandbox cannot rename it and put a .git of its own there
             a += ["--bind", str(g), str(g)]
+        for d in protected_parents(session.project):  # likewise .claude/, .github/, .pi/
+            a += ["--bind", str(d), str(d)]
         for rel in PROTECTED_PATHS:  # a missing file is covered by the backstop: a placeholder would be created on the host
             if plain_file(session.project, rel):
                 a += ["--ro-bind", str(session.project / rel), str(session.project / rel)]

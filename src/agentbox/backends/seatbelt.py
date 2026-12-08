@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from ..config import Session
-from ..guard import PROTECTED_PATHS, plain_file
+from ..guard import PROTECTED_PATHS, plain_file, protected_parents
 from ..worktree import checkout_read_only
 from ..harness import harness_command
 from . import sandbox_env
@@ -73,6 +73,8 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_p
           f'(allow network-outbound (remote ip "localhost:{p}"))' for p in local_ports),
         *(f"(deny file-write* (subpath {_q(p)}))" for p in checkout_read_only(project)),  # first: creates commondir
         *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if plain_file(project, rel)),
+        # their dirs: renamed away and replaced, the file in the new one would not match the literal above
+        *(f"(deny file-write* (literal {_q(d)}))" for d in protected_parents(project)),
         # .git itself: renamed away and replaced by a symlink, host git would read a config the denies above miss
         *([f"(deny file-write* (literal {_q(project / '.git')}))"] if (project / ".git").exists() else []),
         # a nested repo host git would run (a gitlink in the index, an editor scanning subdirs): no .git

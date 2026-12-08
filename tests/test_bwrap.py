@@ -276,6 +276,18 @@ def test_git_dir_is_a_mount_point(tmp_path, monkeypatch):
     assert i < argv.index(cfg)  # before the read-only files inside it
 
 
+def test_dirs_of_protected_files_are_mount_points(tmp_path, monkeypatch):
+    home = tmp_path / "home"; project = home / "p"; (project / ".claude").mkdir(parents=True)
+    (project / ".claude/settings.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(home))
+    s = resolve(load_config(home / "none.json"), project, None, "bwrap", None)
+    argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
+    d, f = str(project / ".claude"), str(project / ".claude/settings.json")
+    i = argv.index(d)
+    assert argv[i - 1:i + 2] == ["--bind", d, d]  # mv .claude x; mkdir .claude fails with EBUSY
+    assert i < argv.index(f)
+
+
 def test_planted_commondir_refused(tmp_path, monkeypatch):
     home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
     (project / ".git/commondir").write_text("../../evil\n")

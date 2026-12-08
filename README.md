@@ -172,7 +172,9 @@ The sandbox cannot change `agentbox.nix` or a harness's project-scope config
 (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
 `.github/mcp.json`, `opencode.json`, `.pi/mcp.json`), nor `.git/config`,
 `.git/config.worktree`, `.git/commondir` or a git hook. With bwrap an existing
-one is mounted read-only (at the project's host path), so the write fails. The microvm guest runs as root
+one is mounted read-only (at the project's host path), so the write fails, and
+its dir (`.claude/`, `.github/`, `.pi/`) cannot be renamed and replaced (seatbelt:
+the file and its dir are not writable). The microvm guest runs as root
 and seatbelt cannot protect a file that does not exist yet, so there (and for
 a file the session creates) the backstop applies: after the session agentbox
 restores the file, or removes the new one, and keeps the sandbox's version as

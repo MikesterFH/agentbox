@@ -45,6 +45,8 @@ def linked(dotgit: Path) -> Worktree | None:
         if not text.startswith("gitdir:"):
             return None
         gitdir = Path(os.path.realpath(dotgit.parent / text.removeprefix("gitdir:").strip()))
+        if not ((gitdir / "commondir").is_file() and (gitdir / "gitdir").is_file()):
+            return None  # a FIFO there (the sandbox may have made it) would block the read forever
         common = Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
         back = Path(os.path.realpath(gitdir / (gitdir / "gitdir").read_text().strip()))  # may be relative to gitdir
     except OSError:

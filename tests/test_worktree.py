@@ -140,3 +140,13 @@ def test_relative_paths_as_git_writes_them_with_use_relative_paths(home):
     (home / "wt/.git").write_text("gitdir: ../main/.git/worktrees/wt\n")
     (common / "worktrees/wt/gitdir").write_text("../../../../wt/.git\n")
     assert session(home / "wt").worktree.common == common
+
+
+def test_a_fifo_in_a_planted_git_dir_never_blocks(tmp_path):
+    import os
+
+    from agentbox.worktree import linked
+    (tmp_path / "x").mkdir(); (tmp_path / "d").mkdir()
+    os.mkfifo(tmp_path / "d/commondir"); (tmp_path / "d/gitdir").write_text("x\n")
+    (tmp_path / "x/.git").write_text("gitdir: ../d\n")
+    assert linked(tmp_path / "x/.git") is None  # reading the FIFO would wait for a writer forever

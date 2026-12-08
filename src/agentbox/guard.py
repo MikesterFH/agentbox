@@ -46,6 +46,14 @@ def plain_file(root: Path, rel: str) -> bool:
     return (root / rel).is_file() and linked_component(root, rel) is None
 
 
+def protected_parents(root: Path) -> list[Path]:
+    """The dirs below root holding a protected file that is mounted read-only (bwrap) or denied (seatbelt):
+    the sandbox must not rename one away and put a dir with its own file in its place. .git is the
+    backends' own case (it stays a mount point even with no protected file in it)."""
+    return sorted({a for rel in PROTECTED_PATHS if plain_file(root, rel)
+                   for a in (root / rel).parents if a.is_relative_to(root) and a not in (root, root / ".git")})
+
+
 CAP = 1 << 20  # keep at most this many bytes of a file; a bigger one is only hashed
 
 

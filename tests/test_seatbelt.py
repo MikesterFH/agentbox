@@ -147,3 +147,10 @@ def test_project_path_is_escaped_in_the_regex(tmp_path):
     p = tmp_path / "a.b+c"
     sb = profile(tmp_path, p, tmp_path / "s", tmp_path / "ca", 1)
     assert "a\\.b\\+c/(.+/)?" in sb
+
+
+def test_dirs_of_protected_files_cannot_be_replaced(tmp_path):
+    (tmp_path / "p/.claude").mkdir(parents=True); (tmp_path / "p/.claude/settings.json").write_text("{}")
+    sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
+    assert f'(deny file-write* (literal "{tmp_path}/p/.claude"))' in sb
+    assert f'(deny file-write* (literal "{tmp_path}/p"))' not in sb
