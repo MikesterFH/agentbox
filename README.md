@@ -175,6 +175,14 @@ deleted it. On macOS (seatbelt) a process that calls `setsid` can outlive the
 session and write later; the next start warns about protected files changed
 since the last session ended.
 
+An `agentbox.nix` in a subdirectory (it configures a session started there)
+gets the backstop too, so does one the sandbox creates anywhere in the project.
+Sessions running side by side on one project share the state the first one
+started from, and the last one to end restores it. While sessions run, or after
+one died before it restored, an `agentbox.nix` that differs from that state is
+refused, also for a session in a subdirectory; the next start in the project
+restores what a dead session left.
+
 ## Modes
 
 Set with `network.mode`, or `--mode`, per run:

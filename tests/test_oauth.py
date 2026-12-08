@@ -285,7 +285,7 @@ def test_record_never_in_logs(stub, tmp_path, capsys):
     a = addon.Agentbox(policy_from_json(pol), addon.OAuthSecrets({}, [i]), log)
     from mitmproxy.test import tflow, tutils
     f = tflow.tflow(req=tutils.treq(host="127.0.0.1", port=80, path=b"/mcp", headers=((b"host", b"127.0.0.1"), (b"authorization", f"Bearer {placeholder('wix')}".encode()))))
-    a.request(f)
+    a.handle(f)
     assert f.response.status_code == 403
     seen = log.read_text() + capsys.readouterr().out + capsys.readouterr().err + f.response.text
     for tok in ("R1", "A1", "R2", "A2"):
@@ -416,3 +416,10 @@ def test_integration_status_structured(stub):
     secrets.store_oauth(i, {"token_endpoint": "https://a/t", "client_id": "c", "refresh_token": None, "access_token": "A", "expires_at": 1000.0})
     assert secrets.integration_status(i, now=1e9) == "expired"
     assert secrets.integration_status(i, now=0.0) == "ok"
+
+
+def test_invalid_expires_in_is_an_oauth_error(stub, monkeypatch):
+    i = stored(stub, 0.0)
+    monkeypatch.setattr(oauth, "_json", lambda *a, **k: {"access_token": "A2", "expires_in": "never"})
+    with pytest.raises(oauth.OAuthError, match="invalid expires_in"):
+        oauth.access_token(i, 1.0)

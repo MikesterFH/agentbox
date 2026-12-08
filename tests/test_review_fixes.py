@@ -24,7 +24,7 @@ def test_spoofed_host_header_blocked(tmp_path):
     f.request.host = "evil.example"
     f.request.headers["host"] = "api.anthropic.com"
     f.request.headers["authorization"] = "Bearer " + PLACEHOLDERS["anthropic"]
-    addon(tmp_path).request(f)
+    addon(tmp_path).handle(f)
     assert f.response is not None and f.response.status_code == 403
     assert "REAL" not in f.request.headers.get("authorization", "")
 
@@ -157,7 +157,7 @@ def test_token_exchange_unparseable_fails_closed(tmp_path):
     f = tflow.tflow()
     f.request.host = "api.github.com"; f.request.headers["host"] = "api.github.com"
     f.request.path = "/copilot_internal/v2/token"
-    a.request(f)
+    a.handle(f)
     f.response = tutils.tresp(status_code=200, content=b'not json "token": "tid=REAL"')
     a.response(f)
     assert b"tid=REAL" not in f.response.content

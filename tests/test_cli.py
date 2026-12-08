@@ -387,3 +387,59 @@ def test_seatbelt_strict_is_refused_by_launch(home, monkeypatch, capsys):
     monkeypatch.setattr("agentbox.session.run_session", lambda s, cmd, launch, **k: launch(s, None, None, cmd))
     assert cli.main(["run", "--backend", "seatbelt", "--mode", "strict", str(home / "p")]) == 2
     assert "strict mode is not supported by the seatbelt" in capsys.readouterr().err
+
+
+def _real_session(home, name="p"):
+    from agentbox.config import load_config, resolve
+    (home / name).mkdir(exist_ok=True)
+    s = resolve(load_config(home / "none.json"), home / name, None, "bwrap", None)
+    s.state_dir.mkdir(parents=True, exist_ok=True)
+    return s
+
+
+def test_joining_session_never_trusts_what_a_running_sandbox_wrote(home, capsys):
+    from agentbox.config_eval import ConfigError, eval_nearest
+    s = _real_session(home)
+    nix = s.project / "agentbox.nix"
+    seen = {}
+
+    def first():
+        nix.write_text("{ ... }: { network.mode = \"registries\"; }")  # the first sandbox plants a config
+        with pytest.raises(ConfigError, match="has not checked it"):
+            eval_nearest(s.project)  # a second session would build from it
+        cli._run_guarded(s, lambda: 0)  # the second session joins and leaves first
+        seen["after second"] = nix.exists()
+        return 0
+    cli._run_guarded(s, first)
+    assert seen["after second"]  # not last out: left alone while the first runs
+    assert not nix.exists() and (s.project / "agentbox.nix.rejected").exists()  # the last one out restored the start
+
+
+def test_sandbox_config_in_a_subdir_is_rejected(home, capsys):
+    s = _real_session(home)
+    (s.project / "a").mkdir(); (s.project / "a/agentbox.nix").write_text("good")
+    (s.project / "b/c").mkdir(parents=True)
+
+    def run():
+        (s.project / "a/agentbox.nix").write_text("evil")
+        (s.project / "b/c/agentbox.nix").write_text("evil")
+        return 0
+    cli._run_guarded(s, run)
+    assert (s.project / "a/agentbox.nix").read_text() == "good"
+    assert not (s.project / "b/c/agentbox.nix").exists()
+    assert (s.project / "b/c/agentbox.nix.rejected").read_text() == "evil"
+
+
+def test_dead_session_is_checked_before_the_next_build(home, capsys):
+    from agentbox import guard
+    from agentbox.config_eval import ConfigError, eval_nearest
+    s = _real_session(home)
+    (s.project / "sub").mkdir()
+    key = s.state_dir.parent
+    active, _ = guard.enter(key, lambda: {"agentbox.nix": guard.snapshot_state(s.project, "agentbox.nix")})
+    (s.project / "sub/agentbox.nix").write_text("evil")
+    active.close()  # killed: never left
+    with pytest.raises(ConfigError, match="has not checked it"):
+        eval_nearest(s.project / "sub")
+    guard.recover(key, s.project, cli.restore_marker(s))
+    assert not (s.project / "sub/agentbox.nix").exists() and not (key / "guard.state").exists()

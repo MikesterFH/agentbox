@@ -72,6 +72,11 @@ def _pick(name: str, value: str, allowed) -> str:
 RESERVED = ("/nix", "/proc", "/dev", "/run/agentbox", "/home/agent", "/work")
 
 
+def project_state(project: Path) -> Path:
+    """The host-only state of a (resolved) project dir, shared by its harnesses."""
+    return Path.home() / ".local/state/agentbox" / hashlib.sha256(str(project).encode()).hexdigest()[:16]
+
+
 def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | None, mode: str | None) -> Session:
     project = Path(project).resolve()  # the config key and the mount use the same real path
     if project == Path("/") or any(project.is_relative_to(r) for r in RESERVED):
@@ -86,8 +91,7 @@ def resolve(cfg: HostConfig, project: Path, harness: str | None, backend: str | 
         raise ValueError(f"harness {h!r} is not enabled on this host; enabled: {', '.join(cfg.harnesses)}")
     b = _pick("backend", backend or cfg.default_backend, BACKENDS)
     m = _pick("mode", mode or cfg.default_mode, MODES)
-    key = hashlib.sha256(str(project).encode()).hexdigest()[:16]
-    state = Path.home() / ".local/state/agentbox" / key / h
+    state = project_state(project) / h
     from .worktree import detect
     return Session(project, HARNESSES[h], b, m, state, cfg.litellm if "litellm" in HARNESSES[h].providers else None,
                    cfg.home_seed, worktree=detect(project))

@@ -5,12 +5,16 @@ The sandbox controls the project dir while it runs, so after it exits any of the
 Nothing here follows a symlink, and the restore never depends on clearing what the sandbox left:
 it renames that aside first.
 """
+import ast
+import contextlib
 import difflib
+import fcntl
 import hashlib
 import itertools
 import os
 import secrets
 import stat
+import sys
 from pathlib import Path
 
 PROTECTED_PATHS = ("agentbox.nix", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
@@ -238,3 +242,118 @@ def last_run_diff(record: Path, current: bytes | None) -> str:
 def remember(record: Path, current: bytes | None) -> None:
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_bytes(current or b"")
+
+
+def nested_configs(root: Path) -> list[str]:
+    """Every agentbox.nix below root's top level: a session started in that dir is configured by it.
+    shortcut: walks the whole tree (node_modules too) at start and end; prune or cache if big trees make starts slow."""
+    return sorted(str((Path(d) / "agentbox.nix").relative_to(root))
+                  for d, _, files in os.walk(root) if "agentbox.nix" in files and Path(d) != root)
+
+
+def with_new_configs(root: Path, before: dict) -> dict:
+    """before, plus an absent start state for each agentbox.nix the sandbox created, so the restore rejects it."""
+    new = {rel: [("dir",)] * (len(Path(rel).parts) - 1) + [("absent",)]
+           for rel in nested_configs(root) if rel not in before}
+    return {**before, **new}
+
+
+# Sessions on one project run side by side and share one start state, in their (host-only) state dir:
+# the first one in takes it, the last one out restores it. A session that joins never trusts what a
+# running sandbox may already have changed. guard.lock orders entering and leaving; active.lock is
+# held shared by every running session.
+@contextlib.contextmanager
+def _locked(key: Path):
+    with open(key / "guard.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def enter(key: Path, take) -> tuple:
+    """(active lock to keep open, start state). take() snapshots the start state; only the first session calls it."""
+    key.mkdir(parents=True, exist_ok=True)
+    state = key / "guard.state"
+    with _locked(key):
+        active = open(key / "active.lock", "a")
+        try:
+            fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:  # sessions run: join their start state
+            fcntl.flock(active, fcntl.LOCK_SH)  # nobody holds it exclusive outside guard.lock
+            return active, ast.literal_eval(state.read_text())
+        before = take()
+        state.write_text(repr(before))
+        fcntl.flock(active, fcntl.LOCK_SH)
+        return active, before
+
+
+@contextlib.contextmanager
+def leaving(key: Path, active):
+    """Yields True for the last session out, which restores (still under guard.lock, so none joins meanwhile)."""
+    try:
+        with _locked(key):
+            try:
+                fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+            (key / "guard.state").unlink(missing_ok=True)
+    finally:
+        active.close()
+
+
+def recover(key: Path, project: Path, marker: Path) -> None:
+    """Restore for a session that died (its start state is left, nobody runs): what its sandbox changed."""
+    if not (key / "guard.state").exists():
+        return
+    with _locked(key), open(key / "active.lock", "a") as active:
+        try:
+            fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # sessions run: the last one out restores
+        print(f"agentbox: an earlier session on {project} ended without its check; checking now", file=sys.stderr)
+        restore_all(project, with_new_configs(project, ast.literal_eval((key / "guard.state").read_text())), marker)
+        (key / "guard.state").unlink()
+
+
+def _start_state(key: Path) -> dict | None:
+    if not (key / "guard.state").exists():
+        return None
+    with _locked(key):  # never half written
+        try:
+            return ast.literal_eval((key / "guard.state").read_text())
+        except FileNotFoundError:
+            return None
+
+
+def untrusted(f: Path, data: bytes, key_of) -> Path | None:
+    """The project of a session (running, or dead before its restore) whose sandbox may have written
+    agentbox.nix f: f is not what that session started from. Else None. key_of(dir) is its state dir."""
+    for project in (f.parent, *f.parent.parents):
+        before = _start_state(key_of(project))
+        if before is None:
+            continue
+        want = before.get(str(f.relative_to(project)))
+        if not (want and all(c == ("dir",) for c in want[:-1]) and want[-1][0] == "file" and want[-1][2] == data):
+            return project
+    return None
+
+
+def restore_all(project: Path, before: dict, marker: Path) -> None:
+    """Restore every path of before, report each change; a path that fails is listed in marker."""
+    failed = []
+    for rel, b in before.items():
+        try:
+            note = restore_if_changed(project, rel, b)
+        except Exception as e:  # keep restoring the other paths
+            failed.append(f"{rel}: {e}")
+            print(f"agentbox: ERROR could not restore {rel}: {e}", file=sys.stderr)
+            continue
+        if note:
+            print(f"agentbox: the sandbox changed {rel}; restored it; {note}. An edit you made on the "
+                  "host during the session is reverted too (it is in the .rejected copy, if one was kept)",
+                  file=sys.stderr)
+    if failed:
+        marker.write_text("\n".join(failed) + "\n")
+        print(f"agentbox: NOT restored, check these files, then delete {marker}:\n" + "\n".join(failed),
+              file=sys.stderr)

@@ -2,7 +2,6 @@
 import json
 import os
 import platform
-import shutil
 import stat
 import subprocess
 import sys
@@ -67,26 +66,32 @@ def eval_nearest(project: Path) -> tuple[Path | None, dict | None]:
         if st.st_uid not in (os.getuid(), 0):  # e.g. a file another user dropped into /tmp
             os.close(fd)
             raise ConfigError(f"{f} is owned by uid {st.st_uid}, not by you or root")
-        return f, _eval_fd(fd)
+        with os.fdopen(fd, "rb") as src:
+            data = src.read()
+        from .config import project_state
+        from .guard import untrusted
+        running = untrusted(f, data, project_state)
+        if running:
+            raise ConfigError(f"{f} was changed while a sandbox session on {running} ran, which has not checked it "
+                              f"yet: wait for that session to end, or start agentbox in {running} once if it died")
+        return f, _eval_bytes(data)
     return None, None
 
 
-def _eval_fd(fd: int) -> dict:
-    with os.fdopen(fd, "rb") as src:
-        # Only a private copy of the file is visible to the restricted evaluation.
-        with tempfile.TemporaryDirectory(prefix="agentbox-cfg-") as d:
-            with open(Path(d) / PROJECT_FILE, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-            try:
-                r = subprocess.run(
-                    ["nix-instantiate", "--eval", "--strict", "--json", "--option", "restrict-eval", "true",
-                     "--option", "allowed-uris", "", "--option", "nix-path", "", "-I", f"cfg={d}", "--expr", _EXPR],
-                    capture_output=True, text=True, timeout=EVAL_TIMEOUT, preexec_fn=_limit_memory,
-                    env={**os.environ, "NIX_PATH": ""})
-            except subprocess.TimeoutExpired:
-                raise ConfigError(f"{PROJECT_FILE}: evaluation took longer than {EVAL_TIMEOUT}s")
-            if r.returncode != 0:
-                raise ConfigError(f"{PROJECT_FILE}: {r.stderr.strip().replace(d, '.')}")
+def _eval_bytes(data: bytes) -> dict:
+    # Only a private copy of the file is visible to the restricted evaluation.
+    with tempfile.TemporaryDirectory(prefix="agentbox-cfg-") as d:
+        (Path(d) / PROJECT_FILE).write_bytes(data)
+        try:
+            r = subprocess.run(
+                ["nix-instantiate", "--eval", "--strict", "--json", "--option", "restrict-eval", "true",
+                 "--option", "allowed-uris", "", "--option", "nix-path", "", "-I", f"cfg={d}", "--expr", _EXPR],
+                capture_output=True, text=True, timeout=EVAL_TIMEOUT, preexec_fn=_limit_memory,
+                env={**os.environ, "NIX_PATH": ""})
+        except subprocess.TimeoutExpired:
+            raise ConfigError(f"{PROJECT_FILE}: evaluation took longer than {EVAL_TIMEOUT}s")
+        if r.returncode != 0:
+            raise ConfigError(f"{PROJECT_FILE}: {r.stderr.strip().replace(d, '.')}")
     out = json.loads(r.stdout)
     if not isinstance(out, dict):
         raise ConfigError(f"{PROJECT_FILE} must evaluate to an attribute set")

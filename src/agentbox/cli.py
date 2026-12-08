@@ -203,7 +203,9 @@ def _start(args, cmd) -> int:
         return _err("strict mode is not supported by the microvm backend yet; use --backend bwrap")
     from dataclasses import replace
 
-    from . import config_eval
+    from . import config_eval, guard
+    # A session that died skipped its restore: do it now, before its sandbox's files configure this one.
+    guard.recover(s.state_dir.parent, s.project, restore_marker(s))
     try:
         b = config_eval.build(s.project, s.backend, cfg.default_mode, root=s.state_dir.parent)
     except config_eval.ConfigError as e:
@@ -239,8 +241,25 @@ def _run_guarded(s, run) -> int:
     if diff:
         print(f"agentbox: agentbox.nix changed since the last run:\n{diff}", file=sys.stderr)
     guard.remember(record, now)
-    before = {rel: guard.snapshot_state(s.project, rel) for rel in guard.PROTECTED_PATHS}
-    fp_file = s.state_dir.parent / "protected.state"
+    key = s.state_dir.parent
+    active, before = guard.enter(key, lambda: {
+        rel: guard.snapshot_state(s.project, rel) for rel in (*guard.PROTECTED_PATHS, *guard.nested_configs(s.project))})
+    try:
+        _warn_protected(s, key, before)
+        return run()
+    finally:
+        with guard.leaving(key, active) as last:
+            if last:  # the sessions still running would see the files change under them
+                guard.restore_all(s.project, guard.with_new_configs(s.project, before), restore_marker(s))
+                try:
+                    (key / "protected.state").write_text(json.dumps(guard.fingerprints(s.project)))
+                except Exception as e:
+                    print(f"agentbox: could not record the protected files' state: {e}", file=sys.stderr)
+
+
+def _warn_protected(s, key, before) -> None:
+    from . import guard
+    fp_file = key / "protected.state"
     if fp_file.exists():  # a process the last session left behind (or you) may have changed them since
         try:
             old = json.loads(fp_file.read_text())
@@ -255,30 +274,6 @@ def _run_guarded(s, run) -> int:
             print(f"agentbox: {rel} is a symlink; only the link is guarded", file=sys.stderr)
         elif b[-1][0] == "other":
             print(f"agentbox: {rel} is not a regular file or unreadable; not guarded", file=sys.stderr)
-    try:
-        return run()
-    finally:
-        failed = []
-        for rel, b in before.items():
-            try:
-                note = guard.restore_if_changed(s.project, rel, b)
-            except Exception as e:  # keep restoring the other paths
-                failed.append(f"{rel}: {e}")
-                print(f"agentbox: ERROR could not restore {rel}: {e}", file=sys.stderr)
-                continue
-            if note:
-                print(f"agentbox: the sandbox changed {rel}; restored it; {note}. An edit you made on the "
-                      "host during the session is reverted too (it is in the .rejected copy, if one was kept)",
-                      file=sys.stderr)
-        if failed:
-            marker = restore_marker(s)
-            marker.write_text("\n".join(failed) + "\n")
-            print(f"agentbox: NOT restored, check these files, then delete {marker}:\n" + "\n".join(failed),
-                  file=sys.stderr)
-        try:
-            fp_file.write_text(json.dumps(guard.fingerprints(s.project)))
-        except Exception as e:
-            print(f"agentbox: could not record the protected files' state: {e}", file=sys.stderr)
 
 
 def restore_marker(s) -> Path:

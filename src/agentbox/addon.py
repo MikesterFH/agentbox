@@ -1,4 +1,5 @@
 """mitmproxy glue for the policy core. Loaded by mitmdump with `-s`."""
+import asyncio
 import json
 import os
 import time
@@ -69,7 +70,11 @@ class Agentbox:
         if flow.killable:
             flow.kill()
 
-    def request(self, flow: http.HTTPFlow) -> None:
+    async def request(self, flow: http.HTTPFlow) -> None:
+        # In a thread: an OAuth refresh (HTTP, a lock other proxies share) must not stall every other flow.
+        await asyncio.to_thread(self.handle, flow)
+
+    def handle(self, flow: http.HTTPFlow) -> None:
         r = flow.request
         # Decide on the host mitmproxy connects to; a Host header that disagrees is a spoof.
         if r.pretty_host.lower() != r.host.lower():

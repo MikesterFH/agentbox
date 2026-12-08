@@ -79,6 +79,13 @@ def _json(url: str, what: str, **k) -> dict:
     return d
 
 
+def _expires_at(t: dict, now: float) -> float:
+    try:
+        return now + float(t.get("expires_in", 3600))
+    except (TypeError, ValueError):
+        raise OAuthError("token endpoint returned an invalid expires_in") from None
+
+
 def _endpoint(meta: dict, key: str) -> str:
     return _check_url(meta.get(key) or "", key)
 
@@ -175,7 +182,7 @@ def login(name: str, resource_url: str, open_browser=webbrowser.open, now=time.t
         raise OAuthError("token endpoint returned no access token")
     # No refresh token is allowed: the login then simply expires with the access token.
     return {"token_endpoint": token_ep, "client_id": client_id, "refresh_token": t.get("refresh_token"),
-            "access_token": t["access_token"], "expires_at": now() + float(t.get("expires_in", 3600))}
+            "access_token": t["access_token"], "expires_at": _expires_at(t, now())}
 
 
 def _flock(name: str):
@@ -213,12 +220,13 @@ def access_token(i: dict, now: float) -> str:
                 **({"resource": i["resource"]} if i.get("resource") else {})})
             if not t.get("access_token"):
                 raise OAuthError("token refresh returned no access token")
+            expires_at = _expires_at(t, now)
         except OAuthError as e:
             _failed[name] = (now + RETRY_AFTER, expired if e.permanent else str(e), e.permanent, rec["refresh_token"])
             raise OAuthError(expired if e.permanent else str(e), permanent=e.permanent) from None
         _failed.pop(name, None)
         rec = {**rec, "access_token": t["access_token"], "refresh_token": t.get("refresh_token") or rec["refresh_token"],
-               "expires_at": now + float(t.get("expires_in", 3600))}
+               "expires_at": expires_at}
         secrets.store_oauth(i, rec)
         return rec["access_token"]
     finally:
