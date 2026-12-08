@@ -38,6 +38,7 @@ def detect(project: Path) -> Worktree | None:
     _no_symlinks(wt)
     # Absent: created empty (git ignores all three then), so the sandbox cannot add them either.
     (common / "hooks").mkdir(exist_ok=True)
+    _pin_commondir(common)  # host git in the main checkout reads it
     for f in (common / "config.worktree", gitdir / "config.worktree"):
         f.touch(exist_ok=True)
     _no_symlinks(wt)  # one planted between the check and the mkdir/touch
@@ -52,9 +53,19 @@ def read_only(wt: Worktree) -> tuple[list[Path], list[Path]]:
     shortcut: submodules of this worktree (<gitdir>/modules) stay writable, like .git/ of a normal
     checkout; mount them read-only once agents work in submodules."""
     c = wt.common
-    return ([c / "hooks", c / "config", c / "config.worktree", *([c / "modules"] if (c / "modules").exists() else []),
+    return ([c / "hooks", c / "config", c / "config.worktree", c / "commondir", *([c / "modules"] if (c / "modules").exists() else []),
              c / "worktrees"],
-            [wt.gitdir / "config.worktree"])
+            [wt.gitdir / "config.worktree", wt.gitdir / "commondir"])  # commondir: else host git reads another config
+
+
+def _pin_commondir(g: Path) -> None:
+    """Git reads <gitdir>/commondir if present and takes config and hooks from there. "." keeps them in g
+    (git behaves as without it) and gives a file to mount read-only, so the sandbox cannot plant one."""
+    cd = g / "commondir"
+    if cd.is_symlink() or (cd.exists() and cd.read_text().strip() != "."):
+        raise ValueError(f"{cd} points git at another dir's config and hooks; remove it if you did not add it")
+    if not cd.exists():
+        cd.write_text(".\n")
 
 
 def _no_symlinks(wt: Worktree) -> None:
@@ -65,13 +76,14 @@ def _no_symlinks(wt: Worktree) -> None:
 
 def checkout_read_only(project: Path) -> list[Path]:
     """A normal checkout's git dirs host git runs or reads config from, besides the protected files:
-    hooks/ (created if absent, so the sandbox cannot add it), and modules/ (submodules) and worktrees/
+    hooks/ (created if absent, so the sandbox cannot add it; commondir likewise), and modules/ (submodules) and worktrees/
     (the other worktrees' config) when present. Raises ValueError if one is a symlink.
     shortcut: a submodule with its own .git dir in the work tree (pre-1.7.8 layout) is not covered."""
     g = project / ".git"
     if g.is_symlink() or not g.is_dir():
         return []
     (g / "hooks").mkdir(exist_ok=True)
+    _pin_commondir(g)
     out = [p for p in (g / "hooks", g / "modules", g / "worktrees") if p.exists() or p.is_symlink()]
     for p in out:
         if p.is_symlink():

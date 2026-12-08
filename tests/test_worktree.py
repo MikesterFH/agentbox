@@ -51,7 +51,8 @@ def test_worktree_mounts_the_shared_git_dir_with_what_host_git_runs_read_only(ho
     rw, ro = binds(argv, "--bind"), binds(argv, "--ro-bind")
     assert (str(common), str(common)) in rw and (str(gitdir), str(gitdir)) in rw
     for p in (common / "hooks", common / "config", common / "config.worktree", common / "modules",
-              common / "worktrees", gitdir / "config.worktree", home / "wt/.git"):
+              common / "worktrees", gitdir / "config.worktree", common / "commondir", gitdir / "commondir",
+              home / "wt/.git"):
         assert (str(p), str(p)) in ro, p
     at = {a: i for i, a in enumerate(argv)}
     # read-only over the writable common dir; the worktree's own git dir writable again over worktrees/,

@@ -24,9 +24,10 @@ GIT_HOOKS = ("applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit"
              "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate",
              "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
              "post-index-change")
-# Host git reads .git/config (core.fsmonitor, core.hooksPath, filters run commands) and runs the hooks.
+# Host git reads .git/config (core.fsmonitor, core.hooksPath, filters run commands) and runs the hooks;
+# .git/commondir would point it at another dir's config and hooks.
 PROTECTED_PATHS = ("agentbox.nix", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
-                   ".github/mcp.json", "opencode.json", ".pi/mcp.json", ".git/config", ".git/config.worktree",
+                   ".github/mcp.json", "opencode.json", ".pi/mcp.json", ".git/config", ".git/config.worktree", ".git/commondir",
                    *(f".git/hooks/{h}" for h in GIT_HOOKS))
 
 

@@ -123,3 +123,10 @@ def test_checkout_git_hooks_not_writable(tmp_path):
     (tmp_path / "p/.git").mkdir(parents=True)
     sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
     assert f'(deny file-write* (subpath "{tmp_path}/p/.git/hooks"))' in sb
+
+
+def test_git_entry_cannot_be_replaced(tmp_path):
+    (tmp_path / "p/.git").mkdir(parents=True)
+    sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
+    assert f'(deny file-write* (literal "{tmp_path}/p/.git"))' in sb  # mv .git x && ln -s x .git
+    assert f'(deny file-write* (literal "{tmp_path}/p/.git/commondir"))' in sb

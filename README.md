@@ -102,11 +102,14 @@ must lie outside the project and not contain it); any other `.git` file is
 treated like a normal checkout. Objects and refs of the main repo are
 writable, as they are for any worktree. Not covered: submodules of the
 worktree itself (`<git dir>/worktrees/<name>/modules`). Not supported on
-microvm yet. In a normal checkout `.git/config`, `.git/config.worktree` and
-the hooks are protected files (below), and with bwrap `.git/hooks/`,
-`.git/modules/` and `.git/worktrees/` are read-only (seatbelt: not writable),
+microvm yet. In a normal checkout `.git/config`, `.git/config.worktree`,
+`.git/commondir` and the hooks are protected files (below), and with bwrap `.git/hooks/`,
+`.git/modules/` and `.git/worktrees/` are read-only (seatbelt: not writable, nor can `.git` itself be renamed or replaced),
 so git on the host (an editor's `git status`, a commit) never runs a command
-the sandbox put there; git commands in the sandbox that write config
+the sandbox put there. Git takes config and hooks from the dir a
+`<git dir>/commondir` names, so agentbox writes one containing `.` (git
+behaves as without it) and mounts it read-only, in worktrees too; one that
+points elsewhere is refused; git commands in the sandbox that write config
 (`git config`, `git push -u`) fail. A symlink there is refused.
 
 Credentials live in `~/.config/agentbox/secrets/` (0600), the proxy CA in
@@ -167,7 +170,7 @@ integration's hosts, with that header and method rules.
 The sandbox cannot change `agentbox.nix` or a harness's project-scope config
 (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
 `.github/mcp.json`, `opencode.json`, `.pi/mcp.json`), nor `.git/config`,
-`.git/config.worktree` or a git hook. With bwrap an existing
+`.git/config.worktree`, `.git/commondir` or a git hook. With bwrap an existing
 one is mounted read-only (at the project's host path), so the write fails. The microvm guest runs as root
 and seatbelt cannot protect a file that does not exist yet, so there (and for
 a file the session creates) the backstop applies: after the session agentbox

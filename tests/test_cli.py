@@ -456,3 +456,14 @@ def test_guard_restores_git_config_and_removes_planted_hook(home, capsys):
     cli._run_guarded(s, run)
     assert (s.project / ".git/config").read_text() == "[core]\n"
     assert not (s.project / ".git/hooks/pre-commit").exists()
+
+
+def test_guard_removes_planted_commondir(home, capsys):
+    s = _real_session(home)
+    (s.project / ".git").mkdir()
+
+    def run():  # host git would take config and hooks from ../evil
+        (s.project / ".git/commondir").write_text("../evil\n")
+        return 0
+    cli._run_guarded(s, run)
+    assert not (s.project / ".git/commondir").exists()

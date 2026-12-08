@@ -37,11 +37,12 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
         # After the /tmp tmpfs, so a project below /tmp is mounted over it.
         w = str(session.project)
         a += ["--bind", w, w, "--symlink", w, "/work"]
+        from ..worktree import checkout_read_only
+        checkout_dirs = checkout_read_only(session.project)  # first: it creates .git/commondir, protected below
         for rel in PROTECTED_PATHS:  # a missing file is covered by the backstop: a placeholder would be created on the host
             if plain_file(session.project, rel):
                 a += ["--ro-bind", str(session.project / rel), str(session.project / rel)]
-        from ..worktree import checkout_read_only
-        for p in checkout_read_only(session.project):  # host git runs hooks and submodules' config from these
+        for p in checkout_dirs:  # host git runs hooks and submodules' config from these
             a += ["--ro-bind", str(p), str(p)]
         if session.worktree:  # git needs the main repo's git dir too, at its host path
             from ..worktree import read_only

@@ -251,3 +251,22 @@ def test_symlinked_git_hooks_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     with pytest.raises(ValueError, match="symlink"):
         resolve(load_config(home / "none.json"), project, None, "bwrap", None)
+
+
+def test_checkout_commondir_pinned_and_read_only(tmp_path, monkeypatch):
+    home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
+    (project / ".git/config").write_text("[core]\n")
+    monkeypatch.setenv("HOME", str(home))
+    s = resolve(load_config(home / "none.json"), project, None, "bwrap", None)
+    argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
+    cd = project / ".git/commondir"
+    assert cd.read_text() == ".\n"  # git takes config and hooks from .git itself, as without the file
+    assert str(cd) in {argv[i + 1] for i, a in enumerate(argv) if a == "--ro-bind"}
+
+
+def test_planted_commondir_refused(tmp_path, monkeypatch):
+    home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
+    (project / ".git/commondir").write_text("../../evil\n")
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(ValueError, match="commondir"):
+        resolve(load_config(home / "none.json"), project, None, "bwrap", None)

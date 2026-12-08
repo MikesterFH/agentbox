@@ -66,8 +66,10 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_p
         # a server the agent runs for itself (opencode): only this port, never the host's other services
         *(f'(allow network-bind network-inbound (local ip "localhost:{p}"))\n'
           f'(allow network-outbound (remote ip "localhost:{p}"))' for p in local_ports),
+        *(f"(deny file-write* (subpath {_q(p)}))" for p in checkout_read_only(project)),  # first: creates commondir
         *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if plain_file(project, rel)),
-        *(f"(deny file-write* (subpath {_q(p)}))" for p in checkout_read_only(project)),
+        # .git itself: renamed away and replaced by a symlink, host git would read a config the denies above miss
+        *([f"(deny file-write* (literal {_q(project / '.git')}))"] if (project / ".git").exists() else []),
     ]) + "\n"
 
 
