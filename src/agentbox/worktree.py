@@ -16,20 +16,10 @@ def detect(project: Path) -> Worktree | None:
     HEAD and objects/, and the common dir apart from the project (else a sandbox could build it
     there and have its next session bind the project read-write over the read-only protected files).
     Prepares the paths read_only() names; raises ValueError if one is a symlink."""
-    dotgit = project / ".git"
-    if dotgit.is_symlink() or not dotgit.is_file():
+    wt = linked(project / ".git")
+    if wt is None:
         return None
-    text = dotgit.read_text(errors="replace").strip()
-    if not text.startswith("gitdir:"):
-        return None
-    gitdir = Path(os.path.realpath(project / text.removeprefix("gitdir:").strip()))
-    try:
-        common = Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
-        back = Path(os.path.realpath(gitdir / (gitdir / "gitdir").read_text().strip()))  # may be relative to gitdir
-    except OSError:
-        return None
-    if gitdir.parent != common / "worktrees" or back != dotgit:
-        return None
+    common, gitdir = wt
     if common.is_relative_to(project) or project.is_relative_to(common):
         return None
     if not (common / "HEAD").is_file() or not (common / "objects").is_dir():
@@ -43,6 +33,25 @@ def detect(project: Path) -> Worktree | None:
         f.touch(exist_ok=True)
     _no_symlinks(wt)  # one planted between the check and the mkdir/touch
     return wt
+
+
+def linked(dotgit: Path) -> Worktree | None:
+    """The git dirs a .git file names when git itself laid them out (<common>/worktrees/<name>, whose
+    gitdir file points back at dotgit), else None."""
+    if dotgit.is_symlink() or not dotgit.is_file():
+        return None
+    try:
+        text = dotgit.read_text(errors="replace").strip()
+        if not text.startswith("gitdir:"):
+            return None
+        gitdir = Path(os.path.realpath(dotgit.parent / text.removeprefix("gitdir:").strip()))
+        common = Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
+        back = Path(os.path.realpath(gitdir / (gitdir / "gitdir").read_text().strip()))  # may be relative to gitdir
+    except OSError:
+        return None
+    if gitdir.parent != common / "worktrees" or back != Path(os.path.realpath(dotgit)):
+        return None
+    return Worktree(common, gitdir)
 
 
 def read_only(wt: Worktree) -> tuple[list[Path], list[Path]]:

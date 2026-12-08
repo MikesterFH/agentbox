@@ -156,7 +156,7 @@ def _guarded(tmp_path, project_file=None):
     proj = tmp_path / "proj"; proj.mkdir()
     state = tmp_path / "st/proj/home"; state.mkdir(parents=True)
     build = SimpleNamespace(project_file=project_file) if project_file else None
-    return SimpleNamespace(project=proj, state_dir=state, build=build), state.parent / "restore-failed"
+    return SimpleNamespace(project=proj, state_dir=state, build=build, backend="microvm"), state.parent / "restore-failed"
 
 
 def test_guard_warns_and_restores_even_when_run_raises(tmp_path, capsys):
@@ -389,12 +389,14 @@ def test_seatbelt_strict_is_refused_by_launch(home, monkeypatch, capsys):
     assert "strict mode is not supported by the seatbelt" in capsys.readouterr().err
 
 
-def _real_session(home, name="p"):
+def _real_session(home, name="p", backend="bwrap"):
+    import dataclasses
+
     from agentbox.config import load_config, resolve
     (home / name).mkdir(exist_ok=True)
     s = resolve(load_config(home / "none.json"), home / name, None, "bwrap", None)
     s.state_dir.mkdir(parents=True, exist_ok=True)
-    return s
+    return dataclasses.replace(s, backend=backend)
 
 
 def test_joining_session_never_trusts_what_a_running_sandbox_wrote(home, capsys):
@@ -446,7 +448,7 @@ def test_dead_session_is_checked_before_the_next_build(home, capsys):
 
 
 def test_guard_restores_git_config_and_removes_planted_hook(home, capsys):
-    s = _real_session(home)
+    s = _real_session(home, backend="microvm")
     (s.project / ".git/hooks").mkdir(parents=True); (s.project / ".git/config").write_text("[core]\n")
 
     def run():  # what a microvm guest (root) can do: host git would run both
@@ -505,3 +507,35 @@ def test_guard_puts_a_nested_git_dir_back_that_became_a_file(home, capsys):
         return 0
     cli._run_guarded(s, run)
     assert (p / "sub/.git/config").read_text() == "[core]\n"
+
+
+def _host_worktree(p, name):
+    """What `git worktree add <name>` (or `claude -w`) on the host lays out."""
+    g = p / ".git/worktrees" / Path(name).name
+    g.mkdir(parents=True)
+    (g / "commondir").write_text("../..\n")
+    (g / "gitdir").write_text(f"{p / name}/.git\n")
+    (p / name).mkdir(parents=True)
+    (p / name / ".git").write_text(f"gitdir: {g}\n")
+
+
+def test_host_made_worktree_survives_the_session(home, capsys):
+    s = _real_session(home)
+    (s.project / ".git").mkdir()
+    cli._run_guarded(s, lambda: _host_worktree(s.project, ".claude/worktrees/x") or 0)
+    assert (s.project / ".claude/worktrees/x/.git").is_file()  # else git there works on the main checkout
+
+
+def test_host_git_config_edit_kept_unless_a_root_guest_ran(home, capsys):
+    for backend, kept in (("bwrap", True), ("microvm", False)):
+        s = _real_session(home, f"p-{backend}")
+        (s.project / ".git/hooks").mkdir(parents=True); (s.project / ".git/config").write_text("[core]\n")
+
+        def run():  # host git during the session; bwrap's sandbox cannot write these
+            cli._run_guarded(_real_session(home, f"p-{backend}", backend), lambda: 0) if backend == "microvm" else None
+            (s.project / ".git/config").write_text("[remote \"origin\"]\n")
+            (s.project / ".git/hooks/pre-commit").write_text("husky")
+            return 0
+        cli._run_guarded(s, run)
+        assert ((s.project / ".git/config").read_text() == "[remote \"origin\"]\n") == kept, backend
+        assert (s.project / ".git/hooks/pre-commit").exists() == kept, backend

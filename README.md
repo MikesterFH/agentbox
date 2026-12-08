@@ -184,6 +184,11 @@ deleted it. On macOS (seatbelt) a process that calls `setsid` can outlive the
 session and write later; the next start warns about protected files changed
 since the last session ended.
 
+With bwrap and seatbelt the sandbox cannot change `.git/config`, `.git/commondir`
+or a hook that existed at the start, so agentbox leaves what host git wrote to
+them during the session (`git remote add`, `git worktree add`); once a microvm
+session ran alongside, it restores them too.
+
 On microvm the backstop is the only guard: until the session ends, git on the
 host sees a `.git/config` or hook the guest wrote, and `.git/modules/` is not
 covered.
@@ -194,7 +199,9 @@ So a nested `.git` file, and a nested `.git` dir's `config`, `config.worktree`,
 `commondir` and hooks, are guarded like the files above: seatbelt cannot
 create or change them (so `git init` or `git clone` inside the project fails
 there), and after a session agentbox restores the ones that existed and
-removes new ones (as `.rejected`; the rest of a new repo stays). With bwrap
+removes new ones (as `.rejected`; the rest of a new repo stays). A worktree
+of the project's repo made inside it (`git worktree add`, `claude -w`) is kept:
+the sandbox cannot make one, as `.git/worktrees/` is read-only (not on microvm). With bwrap
 and microvm that happens only when the session ends: until then, git on the
 host can run a nested repo the sandbox made.
 

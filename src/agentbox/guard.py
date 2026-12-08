@@ -283,9 +283,33 @@ def with_new_paths(root: Path, before: dict) -> dict:
     A new path inside or above a guarded one (.git turned from a dir into a file or back) is left out:
     restoring the old one puts back what it needs."""
     new = {rel: [("dir",)] * (len(Path(rel).parts) - 1) + [("absent",)]
-           for rel in nested_paths(root) if rel not in before
+           for rel in nested_paths(root) if rel not in before and not _own_worktree(root, rel)
            and not any(k.startswith(rel + "/") or rel.startswith(k + "/") for k in before)}
     return {**before, **new}
+
+
+def _own_worktree(root: Path, rel: str) -> bool:
+    """A worktree of this repo made in the project (`git worktree add`, `claude -w`): host git made it,
+    since the sandbox cannot write .git/worktrees/ (bwrap, seatbelt). Without its .git file, git in it
+    would silently work on the main checkout.
+    shortcut: a microvm guest can fake one; mount .git/worktrees read-only once microvm gets a ro share."""
+    from .worktree import linked
+    wt = Path(rel).name == ".git" and linked(root / rel)
+    return bool(wt) and wt.common == Path(os.path.realpath(root / ".git"))
+
+
+def to_restore(key: Path, before: dict) -> dict:
+    """before without the protected git paths bwrap and seatbelt kept the sandbox from changing (.git a
+    real dir, which they keep from being renamed; the file plain at start, or in a real hooks/, which is
+    read-only): restoring them could only revert what host git wrote meanwhile (`git remote add`,
+    `git worktree add`). Unless a microvm session (its guest is root) ran among them: then all of before."""
+    if (key / "guard.guest-root").exists():
+        return before
+    def locked(rel, b):
+        if not rel.startswith(".git/") or b[:1] != [("dir",)]:
+            return False
+        return (len(b) == 2 and b[1][0] == "file") or (rel.startswith(".git/hooks/") and b[1:2] == [("dir",)])
+    return {rel: b for rel, b in before.items() if not locked(rel, b)}
 
 
 # Sessions on one project run side by side and share one start state, in their (host-only) state dir:
@@ -299,11 +323,14 @@ def _locked(key: Path):
         yield
 
 
-def enter(key: Path, take) -> tuple:
-    """(active lock to keep open, start state). take() snapshots the start state; only the first session calls it."""
+def enter(key: Path, take, guest_root: bool = False) -> tuple:
+    """(active lock to keep open, start state). take() snapshots the start state; only the first session calls it.
+    guest_root: this session's sandbox can change what the others' cannot (to_restore)."""
     key.mkdir(parents=True, exist_ok=True)
     state = key / "guard.state"
     with _locked(key):
+        if guest_root:
+            (key / "guard.guest-root").touch()
         active = open(key / "active.lock", "a")
         try:
             fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -330,6 +357,7 @@ def leaving(key: Path, active):
                 return
             yield True
             (key / "guard.state").unlink(missing_ok=True)
+            (key / "guard.guest-root").unlink(missing_ok=True)
     finally:
         active.close()
 
@@ -346,6 +374,7 @@ def recover(key: Path, project: Path, marker: Path) -> None:
         print(f"agentbox: an earlier session on {project} ended without its check; checking now", file=sys.stderr)
         restore_all(project, with_new_paths(project, ast.literal_eval((key / "guard.state").read_text())), marker)
         (key / "guard.state").unlink()
+        (key / "guard.guest-root").unlink(missing_ok=True)
 
 
 def _start_state(key: Path) -> dict | None:
