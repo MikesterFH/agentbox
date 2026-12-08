@@ -24,7 +24,7 @@ def test_spoofed_host_header_blocked(tmp_path):
     f.request.host = "evil.example"
     f.request.headers["host"] = "api.anthropic.com"
     f.request.headers["authorization"] = "Bearer " + PLACEHOLDERS["anthropic"]
-    addon(tmp_path).request(f)
+    addon(tmp_path).handle(f)
     assert f.response is not None and f.response.status_code == 403
     assert "REAL" not in f.request.headers.get("authorization", "")
 
@@ -80,14 +80,7 @@ def test_home_files_do_not_follow_symlinks(tmp_path, monkeypatch):
     assert not any(outside.rglob("x"))
 
 
-# 5 overrides apply to subdirectories; secrets dir can never be the project
-def test_override_applies_to_subdirectory(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    acme = tmp_path / "acme"; (acme / "frontend").mkdir(parents=True)
-    cfgp = tmp_path / "c.json"; cfgp.write_text(json.dumps({"projects": {str(acme): {"mode": "strict"}}}))
-    assert resolve(load_config(cfgp), acme / "frontend", None, None, None).mode == "strict"
-
-
+# 5 secrets dir can never be the project
 def test_project_containing_agentbox_config_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("AGENTBOX_CONFIG_DIR", str(tmp_path / ".config/agentbox"))
@@ -95,15 +88,24 @@ def test_project_containing_agentbox_config_refused(tmp_path, monkeypatch):
         resolve(load_config(tmp_path / "none"), tmp_path, None, None, None)
 
 
-# 6 one session per project and harness
-def test_second_session_on_same_project_refused(tmp_path, monkeypatch):
+# 6 one session per project and harness on microvm (its runtime dir is per project); bwrap and seatbelt
+# run several at once (an orchestrator opens agents and terminals in one project)
+def test_second_session_on_same_project_refused_on_microvm_only(tmp_path, monkeypatch):
     from agentbox.session import session_lock
     monkeypatch.setenv("HOME", str(tmp_path / "h"))
     (tmp_path / "p").mkdir()
-    s = resolve(load_config(tmp_path / "none"), tmp_path / "p", None, "bwrap", None)
-    with session_lock(s):
+    vm = resolve(load_config(tmp_path / "none"), tmp_path / "p", None, "microvm", None)
+    with session_lock(vm):
         with pytest.raises(RuntimeError, match="already running"):
-            with session_lock(s):
+            with session_lock(vm):
+                pass
+    bw = resolve(load_config(tmp_path / "none"), tmp_path / "p", None, "bwrap", None)
+    with session_lock(bw), session_lock(bw):
+        with pytest.raises(RuntimeError, match="already running"):
+            with session_lock(vm):
+                pass
+        with pytest.raises(RuntimeError, match="already running"):  # prefetch fills the cache alone
+            with session_lock(bw, exclusive=True):
                 pass
 
 
@@ -155,7 +157,7 @@ def test_token_exchange_unparseable_fails_closed(tmp_path):
     f = tflow.tflow()
     f.request.host = "api.github.com"; f.request.headers["host"] = "api.github.com"
     f.request.path = "/copilot_internal/v2/token"
-    a.request(f)
+    a.handle(f)
     f.response = tutils.tresp(status_code=200, content=b'not json "token": "tid=REAL"')
     a.response(f)
     assert b"tid=REAL" not in f.response.content

@@ -22,27 +22,23 @@
         overlays = [ overlay ];
       };
       forAll = f: lib.genAttrs systems (system: f (pkgsFor system));
-      # Guest image for a Linux host of the same architecture.
-      # shortcut: Linux hosts only; a macOS guest needs vfkit and the linux-builder, add it when the Mac uses agentbox.
-      vmFor = system: (nixpkgs.lib.nixosSystem {
-        modules = [
-          microvm.nixosModules.microvm
-          ./nix/microvm.nix
-          { nixpkgs.hostPlatform = system; nixpkgs.overlays = [ overlay ]; }
-        ];
-      }).config.microvm.declaredRunner;
     in {
       homeManagerModules.default = import ./nix/hm-module.nix self;
 
       packages = forAll (pkgs: {
         default = pkgs.callPackage ./nix/package.nix {
-          vmRunner = if pkgs.stdenv.hostPlatform.isLinux then vmFor pkgs.stdenv.hostPlatform.system else null;
+          nixpkgsSrc = nixpkgs.outPath;
+          microvmSrc = microvm.outPath;
         };
       });
 
       checks = forAll (pkgs:
         let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in
         { pytest = agentbox;
+          paseo-plugin = pkgs.runCommand "paseo-plugin-test" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+            node --experimental-strip-types --test ${./paseo-plugin}/server/wrap.test.ts && touch $out
+          '';
+          config-lib = import ./nix/tests/config-lib.nix { inherit pkgs nixpkgs; };
           # LiteLLM settings reach config.json; without them the key is absent.
           hm-litellm = let
             cfgFor = settings: builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile (import ./nix/tests/hm-eval.nix {
@@ -57,8 +53,9 @@
              pkgs.runCommand "hm-litellm" { } "touch $out";
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          microvm-closure = import ./nix/tests/microvm-closure.nix { inherit pkgs nixpkgs microvm; };
           e2e-bwrap = import ./nix/tests/bwrap.nix {
-            inherit pkgs agentbox;
+            inherit pkgs nixpkgs agentbox;
             hostConfig = import ./nix/tests/hm-eval.nix {
               inherit pkgs;
               module = self.homeManagerModules.default;
@@ -66,7 +63,6 @@
                 enable = true;
                 harnesses = [ "claude-code" "copilot" ];
                 defaultBackend = "bwrap";
-                projects."/home/alice/customer".mode = "strict";
               };
             };
           };

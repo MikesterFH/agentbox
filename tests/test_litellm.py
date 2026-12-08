@@ -57,18 +57,33 @@ def test_pi_models_json_lists_litellm_models_with_placeholder():
     assert [m["id"] for m in prov["models"]] == LL["models"]
 
 
-def test_opencode_config_lists_litellm_models_with_placeholder():
-    files = home_files_for(HARNESSES["opencode"], LL)
-    prov = json.loads(files[".config/opencode/opencode.json"])["provider"]["litellm"]
+def _oc_session(tmp_path, litellm):
+    from agentbox.config import Session
+    out = tmp_path / "out"; (out / "harness").mkdir(parents=True)
+    (tmp_path / "oc.json").write_text(json.dumps({"mcp": {"servers": {"ado": {"type": "local"}}}}))
+    (out / "harness/opencode.json").write_text(json.dumps(
+        {"args": [], "env": {"OPENCODE_CONFIG": str(tmp_path / "oc.json")}, "skipped": []}))
+    from agentbox.config_eval import Build
+    return Session(tmp_path, HARNESSES["opencode"], "bwrap", "registries", tmp_path / "st", litellm,
+                   build=Build(out, None, None))
+
+
+def test_opencode_litellm_merged_into_config_content(tmp_path):
+    from agentbox.harness import runtime_env
+    env = runtime_env(_oc_session(tmp_path, LL))
+    conf = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    prov = conf["provider"]["litellm"]
+    assert conf["mcp"]["servers"]["ado"] == {"type": "local"}
     assert prov["npm"] == "@ai-sdk/openai-compatible"
     assert prov["options"] == {"baseURL": "https://litellm.corp.example/v1", "apiKey": PLACEHOLDERS["litellm"]}
     assert set(prov["models"]) == set(LL["models"])
-    assert ".local/share/opencode/auth.json" in files  # Copilot stays
+    assert env["OPENCODE_CONFIG"] == str(tmp_path / "oc.json")
+    assert ".local/share/opencode/auth.json" in home_files_for(HARNESSES["opencode"], LL)  # Copilot stays
 
 
 def test_no_litellm_no_litellm_files():
     assert ".pi/agent/models.json" not in home_files_for(HARNESSES["pi"], None)
-    assert ".config/opencode/opencode.json" not in home_files_for(HARNESSES["opencode"], None)
+    assert ".config/opencode/opencode.json" not in home_files_for(HARNESSES["opencode"], LL)  # never in the home: it is neutralised
 
 
 # --- config ----------------------------------------------------------------
@@ -164,7 +179,9 @@ def test_litellm_login_without_url_is_unused(host):
     assert providers == ("github-copilot",) and s.litellm is None
 
 
-def test_no_login_at_all_names_both(host, capsys):
+def test_no_login_at_all_names_both(host, capsys, monkeypatch):
+    from test_cli import _stub_build
+    _stub_build(monkeypatch, [])
     _session(host)
     assert cli.main(["run", "--backend", "bwrap", str(host / "p")]) != 0
     err = capsys.readouterr().err

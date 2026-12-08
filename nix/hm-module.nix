@@ -26,17 +26,6 @@ in
       defaultText = lib.literalExpression ''if isDarwin then "seatbelt" else "microvm"'';
     };
     defaultMode = lib.mkOption { type = mode; default = "registries"; };
-    projects = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.submodule {
-        options = {
-          mode = lib.mkOption { type = lib.types.nullOr mode; default = null; };
-          harness = lib.mkOption { type = lib.types.nullOr harness; default = null; };
-        };
-      });
-      default = { };
-      example = { "/home/me/dev/client/acme".mode = "strict"; };
-      description = "Per-project overrides, keyed by absolute path.";
-    };
     litellm = lib.mkOption {
       type = lib.types.nullOr (lib.types.submodule {
         options = {
@@ -65,15 +54,12 @@ in
     assertions = [
       { assertion = lib.elem cfg.defaultHarness cfg.harnesses;
         message = "programs.agentbox.defaultHarness (${cfg.defaultHarness}) must be one of programs.agentbox.harnesses"; }
-      { assertion = lib.all (lib.hasPrefix "/") (lib.attrNames cfg.projects);
-        message = "programs.agentbox.projects keys must be absolute paths"; }
       { assertion = cfg.homeSeed == null || lib.hasPrefix "/" cfg.homeSeed;
         message = "programs.agentbox.homeSeed must be an absolute path"; }
     ];
     home.packages = [ cfg.package ];
     xdg.configFile."agentbox/config.json".text = builtins.toJSON ({
       inherit (cfg) harnesses defaultHarness defaultBackend defaultMode;
-      projects = lib.mapAttrs (_: p: lib.filterAttrs (_: v: v != null) p) cfg.projects;
     } // lib.optionalAttrs (cfg.homeSeed != null) {
       inherit (cfg) homeSeed;
     } // lib.optionalAttrs (cfg.litellm != null) {

@@ -48,7 +48,7 @@ def test_environment_cleared_placeholders_only(env):
 
 def test_quotes_are_escaped(tmp_path):
     sb = profile(tmp_path, tmp_path / 'a"b', tmp_path / "s", tmp_path / "ca", 1)
-    assert r'a\"b' in sb
+    assert r'a\"b' in sb and 'a.b/(.+/)?' in sb  # an SBPL #"" regex cannot hold the quote
 
 
 def test_seatbelt_refused_off_macos(env, monkeypatch, capsys):
@@ -69,3 +69,88 @@ def test_local_server_port_opens_only_that_port(tmp_path):
     sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1, (47811,))
     assert '(allow network-bind network-inbound (local ip "localhost:47811"))' in sb
     assert '(remote ip "localhost:47811")' in sb and "localhost:*" not in sb
+
+
+def test_seatbelt_denies_write_to_project_file(env):
+    home, s, _, _ = env
+    (s.project / "agentbox.nix").write_text("{}")
+    argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
+    assert f'(deny file-write* (literal "{s.project.resolve()}/agentbox.nix"))' in argv[2]
+
+
+def test_seatbelt_no_deny_for_symlinks(env):
+    home, s, _, _ = env
+    (s.project / "m").write_text("{}")
+    (s.project / ".mcp.json").symlink_to("m")
+    argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
+    assert ".mcp.json" not in argv[2]
+
+
+def test_run_group_kills_daemonized_children(tmp_path):
+    import os
+    import time
+
+    from agentbox.backends.seatbelt import run_group
+    pidfile = tmp_path / "pid"
+    assert run_group(["sh", "-c", f"sleep 60 & echo $! > {pidfile}"], dict(os.environ), tmp_path, grace=0.2) == 0
+    pid = int(pidfile.read_text())
+    time.sleep(0.1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_run_group_handles_a_stopped_child(tmp_path, monkeypatch):
+    import os
+
+    from agentbox.backends import seatbelt
+    suspended = []
+    monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))  # stands in for stopping ourselves
+    assert seatbelt.run_group(["sh", "-c", "kill -TSTP $$; exit 7"], dict(os.environ), tmp_path, grace=0.1) == 7
+    assert suspended == [1]
+
+
+def test_run_group_continues_instead_of_suspending_on_ttin(tmp_path, monkeypatch):
+    import os
+
+    from agentbox.backends import seatbelt
+    suspended = []
+    monkeypatch.setattr(seatbelt, "_suspend_self", lambda: suspended.append(1))
+    assert seatbelt.run_group(["sh", "-c", "kill -TTIN $$; exit 3"], dict(os.environ), tmp_path, grace=0.1) == 3
+    assert suspended == []
+
+
+def test_checkout_git_hooks_not_writable(tmp_path):
+    (tmp_path / "p/.git").mkdir(parents=True)
+    sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
+    assert f'(deny file-write* (subpath "{tmp_path}/p/.git/hooks"))' in sb
+
+
+def test_git_entry_cannot_be_replaced(tmp_path):
+    (tmp_path / "p/.git").mkdir(parents=True)
+    sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
+    assert f'(deny file-write* (literal "{tmp_path}/p/.git"))' in sb  # mv .git x && ln -s x .git
+    assert f'(deny file-write* (literal "{tmp_path}/p/.git/commondir"))' in sb
+
+
+def test_no_nested_repo_can_be_planted(tmp_path):
+    import re
+    p = tmp_path / "p"
+    sb = profile(tmp_path, p, tmp_path / "s", tmp_path / "ca", 1)
+    rx = re.search(r'\(deny file-write\* \(regex #"(.*?)"\)\)', sb).group(1)
+    for denied in ("sub/.git", "a/b/.git/config", "sub/.git/hooks/pre-commit", "sub/.git/commondir", ".git/config"):
+        assert re.match(rx, f"{p}/{denied}"), denied
+    for allowed in ("sub/.github/x", "sub/.git/index", "sub/.git/objects/ab/cd", ".git/refs/heads/main", "a.git"):
+        assert not re.match(rx, f"{p}/{allowed}"), allowed
+
+
+def test_project_path_is_escaped_in_the_regex(tmp_path):
+    p = tmp_path / "a.b+c"
+    sb = profile(tmp_path, p, tmp_path / "s", tmp_path / "ca", 1)
+    assert "a\\.b\\+c/(.+/)?" in sb
+
+
+def test_dirs_of_protected_files_cannot_be_replaced(tmp_path):
+    (tmp_path / "p/.claude").mkdir(parents=True); (tmp_path / "p/.claude/settings.json").write_text("{}")
+    sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
+    assert f'(deny file-write* (literal "{tmp_path}/p/.claude"))' in sb
+    assert f'(deny file-write* (literal "{tmp_path}/p"))' not in sb

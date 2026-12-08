@@ -1,11 +1,36 @@
 """mitmproxy glue for the policy core. Loaded by mitmdump with `-s`."""
+import asyncio
 import json
 import os
+import time
 from pathlib import Path
 
 from mitmproxy import http
 
-from .rules import Policy, Request, decide, host_allowed, mint
+from .rules import Policy, Request, decide, host_allowed, mint, policy_from_json
+
+
+class OAuthSecrets(dict):
+    """Static secrets plus OAuth access tokens fetched (and refreshed) only when a placeholder is swapped."""
+
+    def __init__(self, static: dict[str, str], oauth_integrations: list[dict], log: Path | None = None):
+        super().__init__(static)
+        self.oauth = {i["name"]: i for i in oauth_integrations}
+        self.log, self.warned = log, {}
+
+    def get(self, name, default=None):
+        if name in self.oauth:
+            from . import oauth
+            try:
+                return oauth.access_token(self.oauth[name], time.time())
+            except Exception as e:  # fail closed: the request is blocked; OAuthError messages never hold a token
+                msg = str(e) if isinstance(e, oauth.OAuthError) else "token refresh failed"
+                if self.log and self.warned.get(name) != msg:
+                    self.warned[name] = msg
+                    with self.log.open("a") as f:
+                        f.write(f"WARN {msg}\n")
+                return None
+        return super().get(name, default)
 
 
 class Agentbox:
@@ -45,7 +70,11 @@ class Agentbox:
         if flow.killable:
             flow.kill()
 
-    def request(self, flow: http.HTTPFlow) -> None:
+    async def request(self, flow: http.HTTPFlow) -> None:
+        # In a thread: an OAuth refresh (HTTP, a lock other proxies share) must not stall every other flow.
+        await asyncio.to_thread(self.handle, flow)
+
+    def handle(self, flow: http.HTTPFlow) -> None:
         r = flow.request
         # Decide on the host mitmproxy connects to; a Host header that disagrees is a spoof.
         if r.pretty_host.lower() != r.host.lower():
@@ -75,9 +104,11 @@ class Agentbox:
 
 
 def from_env() -> Agentbox:
-    from .secrets import load_all
+    from .secrets import integration_secrets, load_all
 
-    p = json.loads(os.environ["AGENTBOX_POLICY"])
-    return Agentbox(Policy(tuple(p["providers"]), p["mode"], p.get("litellm_host")), load_all(),
-                    Path(os.environ["AGENTBOX_LOG"]))
+    raw = json.loads(os.environ["AGENTBOX_POLICY"])
+    ints = raw.get("integrations", [])
+    sec = OAuthSecrets({**load_all(), **integration_secrets(ints)[0]},
+                       [i for i in ints if (i.get("credential") or {}).get("type") == "oauth"], Path(os.environ["AGENTBOX_LOG"]))
+    return Agentbox(policy_from_json(raw), sec, Path(os.environ["AGENTBOX_LOG"]))
 

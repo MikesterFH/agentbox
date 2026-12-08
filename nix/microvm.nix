@@ -1,9 +1,10 @@
 # The guest: no network interface; the proxy is reached over vsock, the
 # project/home/session files over virtiofs. Sources and sockets are relative
 # paths, resolved in the runtime dir agentbox starts the runner in.
+# `tools` is what the session sees on PATH (a list of packages).
+{ tools }:
 { pkgs, lib, ... }:
 let
-  tools = import ./sandbox-tools.nix pkgs;
   serial = if pkgs.stdenv.hostPlatform.isAarch64 then "ttyAMA0" else "ttyS0";
   share = tag: mountPoint: extra: { inherit tag mountPoint; source = tag; socket = "${tag}.sock"; proto = "virtiofs"; } // extra;
 in

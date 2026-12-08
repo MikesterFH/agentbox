@@ -28,23 +28,15 @@ def test_defaults_without_config(home):
     assert (s.harness.name, s.backend, s.mode) == ("claude-code", "microvm", "registries")
 
 
-def test_project_override_found_through_symlink(home):
+def test_stale_projects_key_ignored(home):
+    cfg = load_config(write(home, {"projects": {str(home): {"mode": "strict"}}}))
+    assert resolve(cfg, home, None, None, None).mode == "registries" and not hasattr(cfg, "projects")
+
+
+def test_resolved_project_is_real_path(home):
     real = home / "customer"; real.mkdir()
     link = home / "link"; link.symlink_to(real)
-    cfg = load_config(write(home, {"projects": {str(real): {"mode": "strict"}}}))
-    s = resolve(cfg, link, None, None, None)
-    assert s.mode == "strict" and s.project == real.resolve()
-
-
-def test_dotdot_path_resolves(home):
-    real = home / "customer"; real.mkdir(); (home / "x").mkdir()
-    cfg = load_config(write(home, {"projects": {str(real): {"mode": "strict"}}}))
-    assert resolve(cfg, home / "x" / ".." / "customer", None, None, None).mode == "strict"
-
-
-def test_flag_beats_project_override(home):
-    cfg = load_config(write(home, {"projects": {str(home): {"mode": "strict"}}}))
-    assert resolve(cfg, home, None, None, "registries").mode == "registries"
+    assert resolve(load_config(home / "none"), link, None, None, None).project == real.resolve()
 
 
 @pytest.mark.parametrize("args,allowed", [
@@ -83,3 +75,18 @@ def test_home_seed_reaches_the_session(home):
     cfg = load_config(write(home, {"homeSeed": "/seed"}))
     assert resolve(cfg, home, None, None, None).home_seed == Path("/seed")
     assert resolve(load_config(home / "missing.json"), home, None, None, None).home_seed is None
+
+
+@pytest.mark.parametrize("path", ["/nix/store/x", "/home/agent", "/home/agent/proj", "/run/agentbox/p", "/proc/1",
+                                  "/dev/shm/p", "/work", "/work/p", "/"])
+def test_project_may_not_sit_where_the_sandbox_mounts_its_own(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)  # these paths need not exist here
+    with pytest.raises(ValueError, match="cannot be mounted at its host path"):
+        resolve(load_config(tmp_path / "none.json"), Path(path), None, "bwrap", None)
+
+
+def test_project_below_tmp_or_a_home_is_fine(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home/agentx").mkdir(parents=True)  # a prefix of a reserved name is not inside it
+    assert resolve(load_config(tmp_path / "none.json"), tmp_path / "home/agentx", None, "bwrap", None)

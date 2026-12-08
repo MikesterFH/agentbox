@@ -1,7 +1,8 @@
 """microVM backend (microvm.nix guest, cloud-hypervisor).
 
-One guest image serves every session: all share sources and sockets are
-relative paths, resolved in a per-session runtime dir the runner starts in.
+The guest image is built per session configuration (Build.vm); all share
+sources and sockets are relative paths, resolved in a per-session runtime dir
+the runner starts in.
 """
 import os
 import shlex
@@ -24,9 +25,13 @@ def runtime_dir(session: Session) -> Path:
 
 def microvm_cmd(session: Session, run: Path) -> dict[str, list]:
     """The virtiofsd daemons and the VM runner for one session (all started with cwd = run)."""
-    runner = os.environ.get("AGENTBOX_VM_RUNNER")
+    if session.worktree:
+        # shortcut: no share for a worktree's shared git dir (a third virtiofsd never connected in CI);
+        # add one, with hooks/ and config read-only, once the microvm backend is in use.
+        raise MicrovmError("git worktrees are not supported by the microvm backend yet; use --backend bwrap")
+    runner = os.environ.get("AGENTBOX_VM_RUNNER") or (session.build and session.build.vm)  # the env var is a test override
     if not runner:
-        raise MicrovmError("no microVM image is packaged for this platform yet; use --backend bwrap")
+        raise MicrovmError("no microVM image was built for this session")
     if session.mode == "strict":
         # shortcut: no dependency cache share in the guest yet; add a read-only cache share + overlay.
         raise MicrovmError("strict mode is not supported by the microvm backend yet; use --backend bwrap")
@@ -51,12 +56,15 @@ def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: l
     for stale in run.glob("*.sock"):  # from a crashed session; would satisfy the readiness wait
         stale.unlink()
     env = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in sandbox_env(session).items())
+    w = shlex.quote(str(session.project))
     session.state_dir.mkdir(parents=True, exist_ok=True)
     # The home share is guest-writable: write without following anything the guest planted.
     write_home_files(session.state_dir, {
         ".agentbox/ca.pem": Path(ca_cert).read_text(),
         ".agentbox/env": env,
-        ".agentbox/start": ". /run/agentbox/env\ncd /work\n" + shlex.join(cmd) + "\necho $? > /home/agent/.agentbox-exit\n",
+        # The project at its host path too (the guest runs as root), so a host orchestrator's paths match.
+        ".agentbox/start": f". /run/agentbox/env\nmkdir -p {w}\n/run/current-system/sw/bin/mount --bind /work {w}\ncd {w}\n" + shlex.join(cmd)
+                           + "\necho $? > /home/agent/.agentbox-exit\n",
     })
     # cloud-hypervisor maps the guest's connect to host port 8080 onto <vsock socket>_8080.
     link = run / "notify.vsock_8080"
@@ -64,6 +72,10 @@ def prepare(session: Session, run: Path, proxy_sock: Path, ca_cert: Path, cmd: l
     link.symlink_to(proxy_sock)
 
 
+# shortcut: protected project files are guarded by the guard.py backstop only; the guest session runs as root.
+# So are .git/config and the hooks: host git running during the session (an editor's `git status`) sees what
+# the guest wrote until the session ends; .git/modules is not covered. A read-only share would close both.
+# Move it to an unprivileged user and bind the paths read-only if the backstop ever proves insufficient.
 def launch(session: Session, proxy_sock: Path, ca_cert: Path, cmd: list[str]) -> int:
     run = runtime_dir(session)
     cmds = microvm_cmd(session, run)

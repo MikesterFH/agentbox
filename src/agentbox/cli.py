@@ -1,6 +1,7 @@
 """agentbox command line."""
 import argparse
 import getpass
+import json
 import os
 import shutil
 import sys
@@ -48,10 +49,15 @@ def _parser():
     sh = sub.add_parser("shell", help="a shell (or CMD after --) with the same isolation")
     _session_flags(sh)
     sh.add_argument("cmd", nargs=argparse.REMAINDER)
+    _session_flags(sub.add_parser("build", help="only build DIR's session image (no session), e.g. to warm the store"))
     pf = sub.add_parser("prefetch", help="strict mode: fill DIR's dependency cache")
     pf.add_argument("dir", nargs="?", default=".")
     lg = sub.add_parser("login", help="store a real credential on this host (read from stdin)")
-    lg.add_argument("provider")
+    lg.add_argument("provider", metavar="NAME")
+    lg.add_argument("dir", nargs="?", default=".")
+    it = sub.add_parser("init", help="write a commented config template (DIR/agentbox.nix, or the global one)")
+    it.add_argument("--global", dest="global_", action="store_true")
+    it.add_argument("dir", nargs="?", default=".")
     sub.add_parser("doctor", help="backends and credentials available here")
     return ap
 
@@ -61,12 +67,66 @@ def _err(msg: str) -> int:
     return 2
 
 
-def _login(provider: str) -> int:
+def _show_binding(i: dict, project_integrations: dict, project_file: Path | None) -> None:
+    c = i["credential"]
+    src = f"{project_file} (project file)" if i["name"] in project_integrations else "the global config"
+    hosts = ", ".join(f"{h['host']} ({h['methods']})" for h in i["hosts"])
+    scheme = f", scheme {c['scheme']}" if c.get("scheme") else ""
+    print(f"agentbox: the {i['name']} token will be sent only to: {hosts}\n"
+          f"  header {c['header']}{scheme}; defined in {src}", file=sys.stderr)
+
+
+def _login(provider: str, project: str = ".") -> int:
+    i_ = None
+    if provider not in secrets.PROVIDERS:
+        from . import config_eval
+        try:
+            b = config_eval.build(Path(project), "bwrap", "registries")
+            found = b.policy["integrations"]
+        except config_eval.ConfigError as e:
+            return _err(str(e))
+        i = next((i for i in found if i["name"] == provider), None)
+        if i is None:
+            return _err(f"unknown login {provider!r}; providers: {', '.join(secrets.PROVIDERS)}; "
+                        f"integrations: {', '.join(sorted(i['name'] for i in found)) or 'none'}")
+        if not i.get("credential"):
+            return _err(f"integration {provider} has no credential")
+        _show_binding(i, (b.project or {}).get("integrations", {}), b.project_file)
+        if i["credential"]["type"] == "oauth":
+            from . import oauth
+            if not i.get("resource"):
+                return _err(f"integration {provider} has no mcp.url to log in to")
+            try:
+                oauth.store_login(i, oauth.login(provider, i["resource"]))
+            except (oauth.OAuthError, ValueError) as e:
+                return _err(str(e))
+            return 0
+        provider, i_ = i["name"], i
     value = getpass.getpass(f"{provider} credential: ") if sys.stdin.isatty() else sys.stdin.read()
     try:
-        secrets.store(provider, value)
+        secrets.store_integration(i_, value) if i_ else secrets.store(provider, value)
     except ValueError as e:
         return _err(str(e))
+    return 0
+
+
+def _init(args) -> int:
+    from importlib.resources import files
+
+    from . import config_eval
+    name = "config.nix" if args.global_ else config_eval.PROJECT_FILE
+    target = config_eval.global_config_path() if args.global_ else Path(args.dir) / name
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # O_EXCL refuses an existing file and, even a dangling, symlink.
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        return _err(f"{target} exists, not overwritten")
+    except OSError as e:
+        return _err(f"{target}: {e.strerror}")
+    with os.fdopen(fd, "w") as f:
+        f.write(files("agentbox").joinpath("templates", name).read_text())
+    print(f"agentbox: wrote {target}")
     return 0
 
 
@@ -81,8 +141,26 @@ def _doctor() -> int:
     cfg = load_config(default_config_path())
     if cfg.litellm:
         print(f"litellm: {cfg.litellm['url']}")
-    for path, over in sorted(cfg.projects.items()):
-        print(f"project {path}: {', '.join(f'{k}={v}' for k, v in over.items())}")
+    from . import config_eval
+    g, p = config_eval.global_config_path(), Path(config_eval.PROJECT_FILE).absolute()
+    for kind, f in (("global", g), ("project", p)):
+        print(f"config {kind}: {f} ({'found' if f.is_file() else 'missing'})")
+    if not shutil.which("nix-build"):
+        print("integrations: skipped (nix not found)")
+        return 0
+    try:
+        found = config_eval.build(Path("."), "bwrap", cfg.default_mode).policy["integrations"]
+    except (KeyError, config_eval.ConfigError) as e:
+        print(f"integrations: cannot evaluate the config ({str(e).splitlines()[0] if str(e) else e!r})")
+        return 0
+    for i in found:
+        c, n = i.get("credential"), i["name"]
+        if not c:
+            print(f"integration {n}: no credential")
+            continue
+        st = secrets.integration_status(i)
+        print(f"integration {n}: " + {"ok": "login stored", "changed": f"login binding changed (run agentbox login {n})",
+                                       "expired": f"login expired (run agentbox login {n})"}.get(st, "login missing"))
     return 0
 
 
@@ -108,23 +186,104 @@ def activate(s):
 
 
 def _start(args, cmd) -> int:
+    cfg = load_config(default_config_path())
     try:
-        s = resolve(load_config(default_config_path()), Path(args.dir), args.harness, args.backend, args.mode)
+        s = resolve(cfg, Path(args.dir), args.harness, args.backend, args.mode)
     except ValueError as e:
         return _err(str(e))
+    if restore_marker(s).exists():
+        return _err(f"an earlier session could not restore protected files: check the files listed in "
+                    f"{restore_marker(s)}, then delete it")
     if s.backend in PLATFORM and not HOST.startswith(PLATFORM[s.backend]):
         return _err(f"backend {s.backend} does not run on {HOST}; use --backend {weaker()}")
     if s.backend == "microvm" and not kvm_available():
         return _err(f"backend microvm needs /dev/kvm, which this host lacks; use --backend {weaker()} "
                     "(weaker isolation: a shared kernel)")
-    if s.backend == "seatbelt" and s.mode == "strict":
-        return _err("strict mode is not supported by the seatbelt backend yet")
+    if s.backend == "microvm" and (args.mode or cfg.default_mode) == "strict":  # before the image build; a project's own mode is caught after
+        return _err("strict mode is not supported by the microvm backend yet; use --backend bwrap")
+    from dataclasses import replace
+
+    from . import config_eval, guard
+    # A session that died skipped its restore: do it now, before its sandbox's files configure this one.
+    guard.recover(s.state_dir.parent, s.project, restore_marker(s))
+    try:
+        b = config_eval.build(s.project, s.backend, cfg.default_mode, root=s.state_dir.parent)
+    except config_eval.ConfigError as e:
+        return _err(str(e))
+    s = replace(s, build=b, mode=args.mode or b.policy["mode"])
+    proj = b.project or {}
+    if proj:
+        net = proj.get("network", {})
+        hosts = [h if isinstance(h, str) else h["host"] for h in net.get("hosts", [])]
+        print(f"agentbox: loaded {b.project_file}: integrations "
+              f"{', '.join(proj.get('integrations', {})) or 'none'}; hosts {', '.join(hosts) or 'none'}"
+              + (f"; mode {net['mode']}" if "mode" in net else ""), file=sys.stderr)
+    skipped = set(b.harness(s.harness.name)["skipped"])
+    for i in sorted(skipped):
+        print(f"agentbox: integration {i} has no plugin support in {s.harness.name}; skipped", file=sys.stderr)
+    for w in secrets.integration_secrets(b.active(s.harness.name))[1]:
+        print(f"agentbox: {w}", file=sys.stderr)
     s, providers = activate(s)
     if not providers:
         return _err("no usable provider; run one of: "
                     + ", ".join(f"agentbox login {p}" for p in s.harness.providers))
+    from .harness import harness_command
+    cmd = cmd or harness_command(s)
+    return _run_guarded(s, lambda: _launch(s, cmd, providers))
+
+
+def _run_guarded(s, run) -> int:
+    from . import guard
+    record = s.state_dir.parent / "agentbox.nix.last"
+    nix = (s.build and s.build.project_file) or s.project / "agentbox.nix"  # the file the session was built from
+    now = guard.snapshot(nix)
+    diff = guard.last_run_diff(record, now)
+    if diff:
+        print(f"agentbox: agentbox.nix changed since the last run:\n{diff}", file=sys.stderr)
+    guard.remember(record, now)
+    key = s.state_dir.parent
+    active, before = guard.enter(key, lambda: {
+        rel: guard.snapshot_state(s.project, rel) for rel in (*guard.PROTECTED_PATHS, *guard.nested_paths(s.project))},
+        guest_root=s.backend == "microvm")
+    try:
+        _warn_protected(s, key, before)
+        return run()
+    finally:
+        with guard.leaving(key, active) as last:
+            if last:  # the sessions still running would see the files change under them
+                guard.restore_all(s.project, guard.with_new_paths(s.project, guard.to_restore(key, before)),
+                                  restore_marker(s))
+                try:
+                    (key / "protected.state").write_text(json.dumps(guard.fingerprints(s.project)))
+                except Exception as e:
+                    print(f"agentbox: could not record the protected files' state: {e}", file=sys.stderr)
+
+
+def _warn_protected(s, key, before) -> None:
+    from . import guard
+    fp_file = key / "protected.state"
+    if fp_file.exists():  # a process the last session left behind (or you) may have changed them since
+        try:
+            old = json.loads(fp_file.read_text())
+        except ValueError:
+            old = {}
+        for rel, fp in guard.fingerprints(s.project).items():
+            if old.get(rel, fp) != fp or "unknown" in (fp, old.get(rel)):
+                print(f"agentbox: {rel} changed since the last session ended (by you or a process left from it)",
+                      file=sys.stderr)
+    for rel, b in before.items():
+        if any(c[0] == "link" for c in b):
+            print(f"agentbox: {rel} is a symlink; only the link is guarded", file=sys.stderr)
+        elif b[-1][0] == "other":
+            print(f"agentbox: {rel} is not a regular file or unreadable; not guarded", file=sys.stderr)
+
+
+def restore_marker(s) -> Path:
+    return s.state_dir.parent / "restore-failed"
+
+
+def _launch(s, cmd, providers) -> int:
     from .session import run_session
-    cmd = cmd or list(s.harness.command)
     if s.backend == "bwrap":
         import subprocess
 
@@ -135,7 +294,10 @@ def _start(args, cmd) -> int:
                            providers=providers)
     if s.backend == "seatbelt":
         from .backends import seatbelt
-        return run_session(s, cmd, seatbelt.launch, providers=providers)
+        try:
+            return run_session(s, cmd, seatbelt.launch, providers=providers)
+        except seatbelt.SeatbeltError as e:
+            return _err(str(e))
     from .backends import microvm
     try:
         microvm.microvm_cmd(s, Path("/nonexistent"))  # fail before the proxy starts
@@ -144,11 +306,27 @@ def _start(args, cmd) -> int:
     return run_session(s, cmd, microvm.launch, providers=providers)
 
 
+def _build_only(args) -> int:
+    from . import config_eval
+    cfg = load_config(default_config_path())
+    try:
+        s = resolve(cfg, Path(args.dir), args.harness, args.backend, args.mode)
+        b = config_eval.build(s.project, s.backend, cfg.default_mode, root=s.state_dir.parent)
+    except (ValueError, config_eval.ConfigError) as e:
+        return _err(str(e))
+    print(b.vm or b.out)
+    return 0
+
+
 def main(argv=None) -> int:
     install_signal_handlers()
     args = _parser().parse_args(argv)
     if args.command == "login":
-        return _login(args.provider)
+        return _login(args.provider, args.dir)
+    if args.command == "build":
+        return _build_only(args)
+    if args.command == "init":
+        return _init(args)
     if args.command == "doctor":
         return _doctor()
     if args.command == "prefetch":

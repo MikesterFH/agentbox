@@ -15,7 +15,11 @@ t "no ssh dir"                     "$([ -e "$HOME/.ssh" ] && echo present || ech
 if [ "$(uname)" = Darwin ]; then  # seatbelt: host paths, the real home just unreadable
   t "real home invisible"          "$(ls "/Users/$(id -un)" >/dev/null 2>&1 && echo readable || echo denied)" "denied"
 else
-  t "real home invisible"          "$(ls /home)"                                                      "agent"
+  # the project sits at its host path: besides the sandbox home only the way to it, and of that only the project
+  t "other homes invisible"        "$(ls /home | tr '\n' ' ')"                                        "$({ echo agent; case $PWD in /home/*) echo "$PWD" | cut -d/ -f3 ;; esac; } | sort | tr '\n' ' ')"
+  t "real home invisible"          "$(ls "$(dirname "$PWD")")"                                        "$(basename "$PWD")"
+  # /work: a symlink under bwrap, a bind-mounted virtiofs share under microvm; -ef covers both
+  t "project at its host path"     "$([ "$PWD" != /work ] && [ "$PWD" -ef /work ] && echo yes || echo "no: $PWD")" "yes"
 fi
 code=$(c -H 'authorization: Bearer sk-ant-oat01-agentbox-placeholder' -H 'anthropic-beta: oauth-2025-04-20' -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models)
 echo "info anthropic via placeholder -> $code (200 = token swapped and accepted)"
