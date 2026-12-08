@@ -264,6 +264,18 @@ def test_checkout_commondir_pinned_and_read_only(tmp_path, monkeypatch):
     assert str(cd) in {argv[i + 1] for i, a in enumerate(argv) if a == "--ro-bind"}
 
 
+def test_git_dir_is_a_mount_point(tmp_path, monkeypatch):
+    home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
+    (project / ".git/config").write_text("[core]\n")
+    monkeypatch.setenv("HOME", str(home))
+    s = resolve(load_config(home / "none.json"), project, None, "bwrap", None)
+    argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
+    g, cfg = str(project / ".git"), str(project / ".git/config")
+    i = argv.index(g)
+    assert argv[i - 1:i + 2] == ["--bind", g, g]  # mv .git x; mkdir .git fails with EBUSY
+    assert i < argv.index(cfg)  # before the read-only files inside it
+
+
 def test_planted_commondir_refused(tmp_path, monkeypatch):
     home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
     (project / ".git/commondir").write_text("../../evil\n")

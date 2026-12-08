@@ -243,14 +243,14 @@ def _run_guarded(s, run) -> int:
     guard.remember(record, now)
     key = s.state_dir.parent
     active, before = guard.enter(key, lambda: {
-        rel: guard.snapshot_state(s.project, rel) for rel in (*guard.PROTECTED_PATHS, *guard.nested_configs(s.project))})
+        rel: guard.snapshot_state(s.project, rel) for rel in (*guard.PROTECTED_PATHS, *guard.nested_paths(s.project))})
     try:
         _warn_protected(s, key, before)
         return run()
     finally:
         with guard.leaving(key, active) as last:
             if last:  # the sessions still running would see the files change under them
-                guard.restore_all(s.project, guard.with_new_configs(s.project, before), restore_marker(s))
+                guard.restore_all(s.project, guard.with_new_paths(s.project, before), restore_marker(s))
                 try:
                     (key / "protected.state").write_text(json.dumps(guard.fingerprints(s.project)))
                 except Exception as e:

@@ -48,7 +48,7 @@ def test_environment_cleared_placeholders_only(env):
 
 def test_quotes_are_escaped(tmp_path):
     sb = profile(tmp_path, tmp_path / 'a"b', tmp_path / "s", tmp_path / "ca", 1)
-    assert r'a\"b' in sb
+    assert r'a\"b' in sb and 'a.b/(.+/)?' in sb  # an SBPL #"" regex cannot hold the quote
 
 
 def test_seatbelt_refused_off_macos(env, monkeypatch, capsys):
@@ -75,7 +75,7 @@ def test_seatbelt_denies_write_to_project_file(env):
     home, s, _, _ = env
     (s.project / "agentbox.nix").write_text("{}")
     argv, _ = seatbelt_argv(s, home / ".config/agentbox/ca/cert.pem", 41234, ["claude"])
-    assert argv[2].rstrip("\n").endswith(f'(deny file-write* (literal "{s.project.resolve()}/agentbox.nix"))')
+    assert f'(deny file-write* (literal "{s.project.resolve()}/agentbox.nix"))' in argv[2]
 
 
 def test_seatbelt_no_deny_for_symlinks(env):
@@ -130,3 +130,20 @@ def test_git_entry_cannot_be_replaced(tmp_path):
     sb = profile(tmp_path, tmp_path / "p", tmp_path / "s", tmp_path / "ca", 1)
     assert f'(deny file-write* (literal "{tmp_path}/p/.git"))' in sb  # mv .git x && ln -s x .git
     assert f'(deny file-write* (literal "{tmp_path}/p/.git/commondir"))' in sb
+
+
+def test_no_nested_repo_can_be_planted(tmp_path):
+    import re
+    p = tmp_path / "p"
+    sb = profile(tmp_path, p, tmp_path / "s", tmp_path / "ca", 1)
+    rx = re.search(r'\(deny file-write\* \(regex #"(.*?)"\)\)', sb).group(1)
+    for denied in ("sub/.git", "a/b/.git/config", "sub/.git/hooks/pre-commit", "sub/.git/commondir", ".git/config"):
+        assert re.match(rx, f"{p}/{denied}"), denied
+    for allowed in ("sub/.github/x", "sub/.git/index", "sub/.git/objects/ab/cd", ".git/refs/heads/main", "a.git"):
+        assert not re.match(rx, f"{p}/{allowed}"), allowed
+
+
+def test_project_path_is_escaped_in_the_regex(tmp_path):
+    p = tmp_path / "a.b+c"
+    sb = profile(tmp_path, p, tmp_path / "s", tmp_path / "ca", 1)
+    assert "a\\.b\\+c/(.+/)?" in sb

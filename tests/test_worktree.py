@@ -108,7 +108,8 @@ def test_normal_checkout_unchanged(home):
     s = session(home / "repo")
     assert s.worktree is None
     argv = bwrap_argv(s, home / "sock", home / "ca", [], ["true"])
-    assert binds(argv, "--bind")[-1] == (str(home / "repo"), str(home / "repo"))
+    r, g = str(home / "repo"), str(home / "repo/.git")
+    assert binds(argv, "--bind")[-2:] == [(r, r), (g, g)]  # .git onto itself: nothing of a worktree
 
 
 @pytest.mark.parametrize("tamper", ["no back-pointer", "foreign back-pointer", "not under worktrees", "no HEAD"])

@@ -39,6 +39,9 @@ def bwrap_argv(session: Session, proxy_sock: Path, ca_cert: Path, store_paths: l
         a += ["--bind", w, w, "--symlink", w, "/work"]
         from ..worktree import checkout_read_only
         checkout_dirs = checkout_read_only(session.project)  # first: it creates .git/commondir, protected below
+        g = session.project / ".git"
+        if g.is_dir() and not g.is_symlink():  # a mount point: the sandbox cannot rename it and put a .git of its own there
+            a += ["--bind", str(g), str(g)]
         for rel in PROTECTED_PATHS:  # a missing file is covered by the backstop: a placeholder would be created on the host
             if plain_file(session.project, rel):
                 a += ["--ro-bind", str(session.project / rel), str(session.project / rel)]

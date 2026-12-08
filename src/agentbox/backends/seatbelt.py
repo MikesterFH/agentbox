@@ -30,6 +30,11 @@ def _q(p) -> str:
     return '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _re(p) -> str:
+    """p as a literal in an SBPL #"..." regex, which cannot hold a quote: that one matches any char."""
+    return "".join("\\" + c if c in ".[]()*+?{}|^$\\" else "." if c == '"' else c for c in str(p))
+
+
 def opencode_cmd(port: int) -> list[str]:
     """opencode's TUI talks to a local server; on the shared loopback it gets a fixed port, so the
     profile can open exactly that one (its own random port would need all of localhost).
@@ -70,6 +75,9 @@ def profile(home: Path, project: Path, state: Path, ca: Path, port: int, local_p
         *(f"(deny file-write* (literal {_q(project / rel)}))" for rel in PROTECTED_PATHS if plain_file(project, rel)),
         # .git itself: renamed away and replaced by a symlink, host git would read a config the denies above miss
         *([f"(deny file-write* (literal {_q(project / '.git')}))"] if (project / ".git").exists() else []),
+        # a nested repo host git would run (a gitlink in the index, an editor scanning subdirs): no .git
+        # entry below the top, nor its config, commondir or hooks, even ones that do not exist yet
+        f'(deny file-write* (regex #"^{_re(project)}/(.+/)?\\.git(/(config|config\\.worktree|commondir|hooks(/.*)?))?$"))',
     ]) + "\n"
 
 

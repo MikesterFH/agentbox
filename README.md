@@ -104,7 +104,8 @@ writable, as they are for any worktree. Not covered: submodules of the
 worktree itself (`<git dir>/worktrees/<name>/modules`). Not supported on
 microvm yet. In a normal checkout `.git/config`, `.git/config.worktree`,
 `.git/commondir` and the hooks are protected files (below), and with bwrap `.git/hooks/`,
-`.git/modules/` and `.git/worktrees/` are read-only (seatbelt: not writable, nor can `.git` itself be renamed or replaced),
+`.git/modules/` and `.git/worktrees/` are read-only (seatbelt: not writable); `.git` itself cannot be
+renamed or replaced,
 so git on the host (an editor's `git status`, a commit) never runs a command
 the sandbox put there. Git takes config and hooks from the dir a
 `<git dir>/commondir` names, so agentbox writes one containing `.` (git
@@ -186,6 +187,16 @@ since the last session ended.
 On microvm the backstop is the only guard: until the session ends, git on the
 host sees a `.git/config` or hook the guest wrote, and `.git/modules/` is not
 covered.
+
+A repo nested in the project runs too: `git status` on the host enters a
+submodule the index names, and an editor opens a repo it finds in a subdir.
+So a nested `.git` file, and a nested `.git` dir's `config`, `config.worktree`,
+`commondir` and hooks, are guarded like the files above: seatbelt cannot
+create or change them (so `git init` or `git clone` inside the project fails
+there), and after a session agentbox restores the ones that existed and
+removes new ones (as `.rejected`; the rest of a new repo stays). With bwrap
+and microvm that happens only when the session ends: until then, git on the
+host can run a nested repo the sandbox made.
 
 An `agentbox.nix` in a subdirectory (it configures a session started there)
 gets the backstop too, so does one the sandbox creates anywhere in the project.

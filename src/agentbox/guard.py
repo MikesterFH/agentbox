@@ -254,17 +254,37 @@ def remember(record: Path, current: bytes | None) -> None:
     record.write_bytes(current or b"")
 
 
-def nested_configs(root: Path) -> list[str]:
-    """Every agentbox.nix below root's top level: a session started in that dir is configured by it.
+def _git_files(git: str) -> list[str]:
+    """What host git reads config from or runs, inside the git dir `git` (relative)."""
+    return [f"{git}/{f}" for f in ("config", "config.worktree", "commondir", *(f"hooks/{h}" for h in GIT_HOOKS))]
+
+
+def nested_paths(root: Path) -> list[str]:
+    """Paths below root's top level to guard: every agentbox.nix (a session started in that dir is configured
+    by it), every nested repo's .git file (a submodule's pointer to its git dir) and, in a nested .git dir,
+    what host git reads config from or runs: `git status` in the project runs it for a gitlink the index
+    names, an editor for a repo it finds in a subdir.
     shortcut: walks the whole tree (node_modules too) at start and end; prune or cache if big trees make starts slow."""
-    return sorted(str((Path(d) / "agentbox.nix").relative_to(root))
-                  for d, _, files in os.walk(root) if "agentbox.nix" in files and Path(d) != root)
+    out = []
+    for d, dirs, files in os.walk(root):
+        rel = Path(d).relative_to(root)
+        if ".git" in dirs:
+            dirs.remove(".git")  # objects: nothing in there configures a run
+            if rel != Path("."):
+                out += _git_files(str(rel / ".git"))
+        if rel == Path("."):
+            continue
+        out += [str(rel / f) for f in ("agentbox.nix", ".git") if f in files]
+    return sorted(out)
 
 
-def with_new_configs(root: Path, before: dict) -> dict:
-    """before, plus an absent start state for each agentbox.nix the sandbox created, so the restore rejects it."""
+def with_new_paths(root: Path, before: dict) -> dict:
+    """before, plus an absent start state for each guarded path the sandbox created, so the restore rejects it.
+    A new path inside or above a guarded one (.git turned from a dir into a file or back) is left out:
+    restoring the old one puts back what it needs."""
     new = {rel: [("dir",)] * (len(Path(rel).parts) - 1) + [("absent",)]
-           for rel in nested_configs(root) if rel not in before}
+           for rel in nested_paths(root) if rel not in before
+           and not any(k.startswith(rel + "/") or rel.startswith(k + "/") for k in before)}
     return {**before, **new}
 
 
@@ -324,7 +344,7 @@ def recover(key: Path, project: Path, marker: Path) -> None:
         except BlockingIOError:
             return  # sessions run: the last one out restores
         print(f"agentbox: an earlier session on {project} ended without its check; checking now", file=sys.stderr)
-        restore_all(project, with_new_configs(project, ast.literal_eval((key / "guard.state").read_text())), marker)
+        restore_all(project, with_new_paths(project, ast.literal_eval((key / "guard.state").read_text())), marker)
         (key / "guard.state").unlink()
 
 
