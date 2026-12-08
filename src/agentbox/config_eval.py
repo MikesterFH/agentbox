@@ -60,9 +60,13 @@ def eval_nearest(project: Path) -> tuple[Path | None, dict | None]:
             continue
         except OSError as e:
             raise ConfigError(f"{f} must be a regular file, not a symlink ({e.strerror})")
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             os.close(fd)
             raise ConfigError(f"{f} must be a regular file")
+        if st.st_uid not in (os.getuid(), 0):  # e.g. a file another user dropped into /tmp
+            os.close(fd)
+            raise ConfigError(f"{f} is owned by uid {st.st_uid}, not by you or root")
         return f, _eval_fd(fd)
     return None, None
 
