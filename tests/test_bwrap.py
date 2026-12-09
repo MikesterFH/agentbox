@@ -260,8 +260,18 @@ def test_checkout_commondir_pinned_and_read_only(tmp_path, monkeypatch):
     s = resolve(load_config(home / "none.json"), project, None, "bwrap", None)
     argv = bwrap_argv(s, home / "sock", home / "ca.pem", [], ["claude"])
     cd = project / ".git/commondir"
-    assert cd.read_text() == ".\n"  # git takes config and hooks from .git itself, as without the file
+    # git takes config and hooks from .git itself, as without the file; "." alone makes libgit2 (and
+    # with it Nix flakes) report "could not find repository"
+    assert cd.read_text() == "./\n"
     assert str(cd) in {argv[i + 1] for i, a in enumerate(argv) if a == "--ro-bind"}
+
+
+def test_checkout_commondir_dot_from_an_older_agentbox_is_rewritten(tmp_path, monkeypatch):
+    home = tmp_path / "home"; project = home / "p"; (project / ".git").mkdir(parents=True)
+    (project / ".git/commondir").write_text(".\n")
+    monkeypatch.setenv("HOME", str(home))
+    resolve(load_config(home / "none.json"), project, None, "bwrap", None)
+    assert (project / ".git/commondir").read_text() == "./\n"
 
 
 def test_git_dir_is_a_mount_point(tmp_path, monkeypatch):
