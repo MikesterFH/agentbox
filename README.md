@@ -108,8 +108,9 @@ microvm yet. In a normal checkout `.git/config`, `.git/config.worktree`,
 renamed or replaced,
 so git on the host (an editor's `git status`, a commit) never runs a command
 the sandbox put there. Git takes config and hooks from the dir a
-`<git dir>/commondir` names, so agentbox writes one containing `.` (git
-behaves as without it) and mounts it read-only, in worktrees too; one that
+`<git dir>/commondir` names, so agentbox writes one containing `./` (git
+behaves as without it; a bare `.` breaks libgit2 and with it Nix flakes) and
+mounts it read-only, in worktrees too; one that
 points elsewhere is refused; git commands in the sandbox that write config
 (`git config`, `git push -u`) fail. A symlink there is refused.
 
