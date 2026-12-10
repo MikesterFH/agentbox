@@ -4,7 +4,8 @@
 main ─ cli ──┬─ start ── config, nixeval, approval, mounts, secrets, git, harness
              │     └──── guard ── worktree, fsx
              │     └──── session ── contract (spawns `agentbox proxy`), backends::{bwrap,seatbelt,microvm}
-             ├─ client ── (daemon API; direct start until the daemon lands)
+             ├─ client ── rpc ── daemon ── registry, models, clone
+             │                    └──── supervisor ── start (the session)
              └─ proxy ─── rules ── gitrules, provider, oauth
 ```
 
@@ -24,7 +25,11 @@ main ─ cli ──┬─ start ── config, nixeval, approval, mounts, secret
 | `session`, `contract` | home preparation, proxy start (contract v1), the sandbox launch |
 | `backends` | argv/profile per sandbox kind |
 | `rules`, `gitrules` | the proxy's decisions per request |
-| `start` | a whole session start, shared by the CLI and the supervisor |
+| `start` | a whole session start, run by the supervisor |
+| `rpc` | JSON-RPC lines, peer-UID check, SCM_RIGHTS |
+| `daemon`, `supervisor`, `client` | API server, one process per session, the CLI's side |
+| `registry` | `sandbox.json` and session entries on disk |
+| `models`, `clone` | model lists; `run --repo` |
 
 Test seams (env): `AGENTBOX_SESSION_BUILD` (skip nix-build), `AGENTBOX_TEST_SANDBOX` (record instead of
 start), `AGENTBOX_TEST_EXEC`, `AGENTBOX_TEST_HOST_OS`, `AGENTBOX_TEST_KVM`, `AGENTBOX_TEST_LITELLM_MODELS`,

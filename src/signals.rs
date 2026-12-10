@@ -11,12 +11,17 @@ pub fn install() {
     let Ok(mut s) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) else { return };
     std::thread::spawn(move || {
         for sig in s.forever() {
-            SIGNALED.store(sig, Ordering::SeqCst);
-            for pid in CHILDREN.lock().unwrap().iter() {
-                unsafe { libc::kill(*pid, libc::SIGTERM) };
-            }
+            stop(sig);
         }
     });
+}
+
+/// What a signal does: remember it and stop the tracked children (a supervisor's `stop` too).
+pub fn stop(sig: i32) {
+    SIGNALED.store(sig, Ordering::SeqCst);
+    for pid in CHILDREN.lock().unwrap().iter() {
+        unsafe { libc::kill(*pid, libc::SIGTERM) };
+    }
 }
 
 /// The signal that arrived, if any.

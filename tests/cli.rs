@@ -42,6 +42,7 @@ impl Env {
             .env("AGENTBOX_TEST_SANDBOX", &self.rec)
             .env("AGENTBOX_TEST_HOST_OS", "linux")
             .env("AGENTBOX_TEST_KVM", "0")
+            .env("AGENTBOX_DAEMON_IDLE", "3")
             .stdin(Stdio::null());
         c
     }

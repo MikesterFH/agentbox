@@ -10,6 +10,11 @@ credentials for the real ones. Everything is one Rust binary, `agentbox`.
 | [session.md](session.md) | One session from start to end: resolve, approve, build, guard, proxy, sandbox |
 | [proxy.md](proxy.md) | The proxy contract (v1) and its rules |
 | [guard.md](guard.md) | Protected files, nested repos, restore after the session |
+| [api.md](api.md) | The daemon and its JSON-RPC API |
+| [sessions.md](sessions.md) | Supervisors, PTY/stdio, detach/attach, registry, rm/prune |
+| [approval.md](approval.md) | Approving a project's agentbox.nix |
+| [harnesses.md](harnesses.md) | Auto-mode, providers per session, model choice |
+| [clone.md](clone.md) | `run --repo` |
 | [git.md](git.md) | git and the GitHub API through the proxy |
 | [decisions.md](decisions.md) | Decisions and deviations from the spec, with reasons |
 
