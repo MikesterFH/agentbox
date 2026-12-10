@@ -485,3 +485,28 @@ fn approval_asks_on_a_terminal_and_again_after_a_change() {
     let out = on_tty(&e, &format!("allow {p}"), "n\n");
     assert!(out.contains("+ evil.example (read)"), "{out}");
 }
+
+#[test]
+fn clone_with_agentbox_nix_starts_only_after_approval() {
+    let e = env();
+    if Command::new("script").arg("--version").output().is_err() || Command::new("nix-instantiate").arg("--version").output().is_err() {
+        eprintln!("skipped: no script or nix");
+        return;
+    }
+    e.login("github", "ghp_SECRET");
+    let src = e.t.path().join("src");
+    fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    fs::write(src.join("agentbox.nix"), "{ ... }: { network.hosts = [ \"example.org\" ]; }").unwrap();
+    git(&src, &["add", "agentbox.nix"]);
+    git(&src, &["-c", "user.name=a", "-c", "user.email=a@x", "commit", "-qm", "a"]);
+    let o = e.run(&["run", "--detach", "--backend", "bwrap", "--repo", src.to_str().unwrap(), "--name", "theirs"]);
+    assert_eq!(o.status.code(), Some(2), "a cloned agentbox.nix must not apply unapproved");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("agentbox allow"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(e.sessions().is_empty());
+    let clone = e.home.join(".local/state/agentbox/clones/theirs");
+    let out = on_tty(&e, &format!("allow {}", clone.display()), "y\n");
+    assert!(out.contains("example.org") && out.contains("approved"), "{out}");
+    let o = e.run(&["shell", "--backend", "bwrap", "theirs", "--", "pwd"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), clone.to_str().unwrap(), "{}", String::from_utf8_lossy(&o.stderr));
+}

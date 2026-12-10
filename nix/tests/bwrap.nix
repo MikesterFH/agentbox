@@ -63,6 +63,14 @@ pkgs.testers.nixosTest {
     alice("head -c 262144 /dev/urandom > rt.in")  # binary, newlines included
     alice(f"{ab('base')} shell --backend bwrap proj -- cat < rt.in > rt.out 2> rt.err && cmp rt.in rt.out")
 
+    # #27: the daemon answers its user only; root can open alice's socket but gets dropped unanswered
+    sock = machine.succeed("find /run/user /tmp -name agentboxd.sock 2>/dev/null | head -1").strip()
+    assert sock, "no daemon socket"
+    machine.succeed("echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{}}' > /tmp/hello.json && chmod 644 /tmp/hello.json")
+    hello = f"timeout 5 ${pkgs.socat}/bin/socat - UNIX-CONNECT:{sock} < /tmp/hello.json; true"
+    assert '"result"' in alice(hello), "alice gets no answer from her daemon"
+    assert machine.succeed(hello).strip() == "", "a foreign UID got an answer"
+
     seen = machine.succeed("cat /tmp/stub.log")
     print(seen)
     assert "auth=Bearer sk-ant-oat01-DUMMYREAL" in seen, "real secret was not swapped in"
