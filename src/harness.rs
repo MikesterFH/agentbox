@@ -397,4 +397,24 @@ mod tests {
         let s = compose(&ClaudeCode, &["anthropic"], &ctx(), None, Some(&b)).unwrap();
         assert_eq!(s.argv, ["claude", "--dangerously-skip-permissions", "--mcp-config", "/nix/store/x.json"]);
     }
+
+    #[test]
+    fn auto_mode_and_model_per_harness() {
+        let ctx = Ctx { litellm_url: Some("http://l".into()), litellm_models: vec!["m1".into()] };
+        let oc = |s: &LaunchSpec| serde_json::from_str::<Value>(&s.env[OC]).unwrap();
+        // (harness, provider, model) -> argv, and for opencode its config
+        let s = compose(&ClaudeCode, &["anthropic"], &ctx, Some(("anthropic", "opus")), None).unwrap();
+        assert_eq!(s.argv, ["claude", "--dangerously-skip-permissions", "--model", "opus"]);
+        let s = compose(&Copilot, &["github-copilot"], &ctx, Some(("github-copilot", "gpt-5")), None).unwrap();
+        assert_eq!(s.argv, ["copilot", "--allow-all-tools", "--model", "gpt-5"]);
+        let s = compose(&Pi, &["github-copilot", "litellm"], &ctx, Some(("litellm", "m1")), None).unwrap();
+        assert_eq!(s.argv, ["pi", "--model", "litellm/m1"]); // no prompts: auto mode is pi's only mode
+        let s = compose(&Opencode, &["github-copilot"], &ctx, Some(("github-copilot", "gpt-5")), None).unwrap();
+        assert_eq!(s.argv, ["opencode"]);
+        assert_eq!(oc(&s)["permission"], "allow");
+        assert_eq!(oc(&s)["model"], "github-copilot/gpt-5");
+        // without --model: the harness default
+        let s = compose(&Copilot, &["github-copilot"], &ctx, None, None).unwrap();
+        assert_eq!(s.argv, ["copilot", "--allow-all-tools"]);
+    }
 }

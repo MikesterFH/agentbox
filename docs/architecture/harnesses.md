@@ -18,5 +18,6 @@ allowed ones.
 
 **Model lists** (`agentbox models`, `models.list`, on the host): litellm `/v1/models`; anthropic
 `GET /v1/models` with the OAuth token (beta header `oauth-2025-04-20`), falling back to the aliases
-opus, sonnet, haiku, fable; github-copilot `GET api.githubcopilot.com/models` with the PAT. An
+opus, sonnet, haiku, fable; github-copilot `GET api.githubcopilot.com/models` with the PAT, falling back to the catalog of the
+pinned pi (`pi --list-models github-copilot`, offline, placeholder token). An
 unreachable provider is reported, the rest shown. Neither endpoint was checked with real credentials.
