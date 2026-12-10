@@ -20,17 +20,73 @@ pub struct ProxySecrets {
     pub fixed: HashMap<String, String>,
     pub oauth: HashMap<String, Value>,
     pub log: Log,
+    pub gh: Option<GithubClient>,
     warned: Mutex<HashMap<String, String>>,
 }
 
+/// The GitHub API with the PAT, from the proxy (host side), trusting the upstream bundle.
+pub struct GithubClient {
+    pub agent: ureq::Agent,
+    pub token: String,
+    /// `https://api.github.com`; a test points it at a stub
+    pub base: String,
+}
+
+impl GithubClient {
+    fn get(&self, path: &str) -> Result<Value, String> {
+        let mut r = self
+            .agent
+            .get(&format!("{}{path}", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "agentbox")
+            .call()
+            .map_err(|e| format!("GitHub API: {}", short(&e)))?;
+        r.body_mut().read_json().map_err(|_| "GitHub API: not JSON".to_string())
+    }
+
+    pub fn default_branch(&self, repo: &str) -> Result<String, String> {
+        self.get(&format!("/repos/{repo}"))?["default_branch"].as_str().map(String::from).ok_or("no default_branch".into())
+    }
+}
+
+fn short(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(c) => format!("HTTP {c}"),
+        _ => "unreachable".into(),
+    }
+}
+
+impl crate::gitrules::GithubApi for GithubClient {
+    fn compare(&self, repo: &str, base: &str, head: &str) -> Result<String, String> {
+        self.get(&format!("/repos/{repo}/compare/{base}...{head}"))?["status"].as_str().map(String::from).ok_or("no status".into())
+    }
+    fn node_repo(&self, id: &str) -> Result<String, String> {
+        let q = "query($id: ID!) { node(id: $id) { ... on Repository { nameWithOwner } ... on PullRequest { repository { nameWithOwner } } ... on Issue { repository { nameWithOwner } } } }";
+        let mut r = self
+            .agent
+            .post(&format!("{}/graphql", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("User-Agent", "agentbox")
+            .send_json(serde_json::json!({"query": q, "variables": {"id": id}}))
+            .map_err(|e| format!("GitHub API: {}", short(&e)))?;
+        let v: Value = r.body_mut().read_json().map_err(|_| "GitHub API: not JSON".to_string())?;
+        let n = &v["data"]["node"];
+        n["nameWithOwner"].as_str().or(n["repository"]["nameWithOwner"].as_str()).map(|s| s.to_ascii_lowercase()).ok_or("node not found".into())
+    }
+}
+
 impl ProxySecrets {
-    pub fn new(fixed: HashMap<String, String>, oauth_integrations: Vec<Value>, log: Log) -> Self {
+    pub fn new(fixed: HashMap<String, String>, oauth_integrations: Vec<Value>, log: Log, gh: Option<GithubClient>) -> Self {
         let oauth = oauth_integrations.into_iter().map(|i| (i["name"].as_str().unwrap_or("").to_string(), i)).collect();
-        ProxySecrets { fixed, oauth, log, warned: Mutex::new(HashMap::new()) }
+        ProxySecrets { fixed, oauth, log, gh, warned: Mutex::new(HashMap::new()) }
     }
 }
 
 impl Secrets for ProxySecrets {
+    fn github(&self) -> Option<&dyn crate::gitrules::GithubApi> {
+        self.gh.as_ref().map(|g| g as &dyn crate::gitrules::GithubApi)
+    }
     fn get(&self, name: &str) -> Option<String> {
         if let Some(i) = self.oauth.get(name) {
             // fail closed: the request is blocked; OAuthError messages never hold a token
@@ -102,7 +158,7 @@ fn host_only(authority: &str) -> String {
 
 impl Handler {
     fn block(&self, method: &str, host: &str, path: &str, reason: &str) -> RequestOrResponse {
-        self.st.secrets.log.line(&format!("BLOCK {method} {host}{}", path.split('?').next().unwrap_or("")));
+        self.st.secrets.log.line(&format!("BLOCK {method} {host}{} ({reason})", path.split('?').next().unwrap_or("")));
         blocked(StatusCode::FORBIDDEN, reason).into()
     }
 
@@ -133,7 +189,21 @@ impl Handler {
                 Err(_) => return self.block(&method, &host, &path, &format!("header {k} is not text")),
             }
         }
-        let r = rules::Request { host: host.clone(), method: method.clone(), path: path.clone(), headers };
+        let (parts, body) = req.into_parts();
+        let mut kept = None;
+        let body = match crate::gitrules::needs_body(&self.st.policy, &host, &method, &path) {
+            None => body,
+            Some(max) => match http_body_util::Limited::new(body, max).collect().await {
+                Ok(c) => {
+                    let b = c.to_bytes();
+                    kept = Some(b.to_vec());
+                    Body::from(b)
+                }
+                Err(_) => return self.block(&method, &host, &path, &format!("request body over {} MiB or unreadable", max >> 20)),
+            },
+        };
+        let req = Request::from_parts(parts, body);
+        let r = rules::Request { host: host.clone(), method: method.clone(), path: path.clone(), headers, body: kept };
         let st = self.st.clone();
         // A blocking task: an OAuth refresh (HTTP, a lock other proxies share) must not stall other flows.
         let v = match tokio::task::spawn_blocking(move || rules::decide(&st.policy, &r, &st.secrets, &st.minted)).await {
@@ -143,6 +213,7 @@ impl Handler {
         if !v.allow {
             return self.block(&method, &host, &path, &v.reason);
         }
+        let note = if v.reason == "allowed" { String::new() } else { format!(" ({})", v.reason) };
         let (mut parts, body) = req.into_parts();
         parts.headers.clear();
         for (k, val) in &v.headers {
@@ -154,7 +225,7 @@ impl Handler {
             }
         }
         self.token_exchange = host == "api.github.com" && path.contains("copilot_internal");
-        self.st.secrets.log.line(&format!("ALLOW {method} {host}{}", path.split('?').next().unwrap_or("")));
+        self.st.secrets.log.line(&format!("ALLOW {method} {host}{}{note}", path.split('?').next().unwrap_or("")));
         Request::from_parts(parts, body).into()
     }
 
@@ -214,6 +285,16 @@ fn var(n: &str) -> Result<String> {
     std::env::var(n).map_err(|_| anyhow!("{n} is not set (the proxy is started by agentbox)"))
 }
 
+fn ureq_roots(pem: &[u8]) -> ureq::tls::RootCerts {
+    let certs: Vec<_> = ureq::tls::parse_pem(pem)
+        .filter_map(|i| match i {
+            Ok(ureq::tls::PemItem::Certificate(c)) => Some(c.to_owned()),
+            _ => None,
+        })
+        .collect();
+    ureq::tls::RootCerts::new_with_certs(&certs)
+}
+
 pub fn main() -> Result<i32> {
     let ver = var("AGENTBOX_CONTRACT")?;
     if ver != contract::CONTRACT_VERSION {
@@ -226,11 +307,38 @@ pub fn main() -> Result<i32> {
     let mut fixed = secrets::load_all();
     fixed.extend(secrets::integration_secrets(&ints).0);
     let oauth_ints: Vec<Value> = ints.into_iter().filter(|i| i["credential"]["type"] == "oauth").collect();
-    let st = Arc::new(State { policy, secrets: ProxySecrets::new(fixed, oauth_ints, log), minted: Minted::default() });
     let ca_pem = std::fs::read_to_string(PathBuf::from(var("AGENTBOX_CA_DIR")?).join("mitmproxy-ca.pem")).context("the proxy CA")?;
     let issuer = crate::ca::load(&ca_pem)?;
-    let upstream = std::fs::read(var("AGENTBOX_UPSTREAM_CA")?).context("AGENTBOX_UPSTREAM_CA")?;
+    // the session passes a full bundle (public CAs plus a company CA) only when it has an extra CA
+    let upstream = match std::env::var_os("AGENTBOX_UPSTREAM_CA").filter(|v| !v.is_empty()) {
+        Some(f) => std::fs::read(&f).context("AGENTBOX_UPSTREAM_CA")?,
+        None => crate::session::public_cas()?.into_bytes(),
+    };
     let tls = client_config(&upstream)?;
+    let mut policy = policy;
+    let gh = match (&policy.git, fixed.get("github")) {
+        (Some(_), Some(tok)) => Some(GithubClient {
+            agent: ureq::Agent::config_builder()
+                .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq_roots(&upstream)).build())
+                .timeout_global(Some(std::time::Duration::from_secs(15)))
+                .max_redirects(0)
+                .build()
+                .new_agent(),
+            token: tok.clone(),
+            base: std::env::var("AGENTBOX_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into()),
+        }),
+        _ => None,
+    };
+    // The default branch is fixed for the session; unknown, every branch is protected.
+    if let (Some(g), Some(c)) = (policy.git.as_mut(), &gh) {
+        if let (Some(o), None) = (g.origin.clone(), &g.default_branch) {
+            match c.default_branch(&o) {
+                Ok(b) => g.default_branch = Some(b),
+                Err(e) => log.line(&format!("WARN default branch of {o} unknown ({e}): every branch protected")),
+            }
+        }
+    }
+    let st = Arc::new(State { policy, secrets: ProxySecrets::new(fixed, oauth_ints, log, gh), minted: Minted::default() });
     let listen: std::net::SocketAddr = var("AGENTBOX_LISTEN")?.parse().context("AGENTBOX_LISTEN")?;
     let ready = std::env::var_os("AGENTBOX_READY").map(PathBuf::from);
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;

@@ -11,7 +11,7 @@
 //! | `AGENTBOX_READY`      | written with the proxy's pid once it serves                              |
 //! | `AGENTBOX_CA_DIR`     | the CA dir (`mitmproxy-ca.pem`: key and cert)                            |
 //! | `AGENTBOX_CONFIG_DIR` | the config dir; secrets are read from `<it>/secrets` (OAuth records are the only thing the proxy writes) |
-//! | `AGENTBOX_UPSTREAM_CA`| optional PEM bundle of extra CAs to trust upstream (a company CA)       |
+//! | `AGENTBOX_UPSTREAM_CA`| optional: the whole PEM bundle to trust upstream (public CAs plus a company CA); unset: the public CAs |
 use std::path::PathBuf;
 use std::process::Command;
 

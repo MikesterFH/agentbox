@@ -33,7 +33,7 @@ customer is a contract question, not one this tool answers.
 - Native Windows (runs in WSL on client machines).
 - macOS Seatbelt backend (weak per-host network control; not needed when the
   Mac uses the microVM backend).
-- Pushing or any git remote access from inside; the user pushes from the host.
+- ~~Pushing or any git remote access from inside~~ (replaced by issue 35): the agent may fetch from GitHub and push to the session's `origin` only, through the proxy with the host's GitHub login; the default branch cannot be deleted or force-pushed. See docs/architecture/git.md.
 - A repo-side config file. If one is added later it may only tighten, never
   loosen.
 - Using a Claude subscription with third-party harnesses (pi, opencode):

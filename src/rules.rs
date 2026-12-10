@@ -137,6 +137,8 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub headers: Vec<(String, String)>,
+    /// read only where the rules need it (`gitrules::needs_body`)
+    pub body: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +151,10 @@ pub struct Verdict {
 /// The real secrets: static ones, plus OAuth tokens fetched when asked for.
 pub trait Secrets: Sync {
     fn get(&self, name: &str) -> Option<String>;
+    /// GitHub lookups with the PAT (the git rules); None: no GitHub login, anything needing one is blocked.
+    fn github(&self) -> Option<&dyn crate::gitrules::GithubApi> {
+        None
+    }
 }
 
 impl Secrets for HashMap<String, String> {
@@ -185,6 +191,14 @@ pub enum Owner {
 
 /// (owner, allowed methods; None = any) or None if the host is not allowed.
 pub fn route(policy: &Policy, host: &str) -> Option<(Owner, Option<Vec<String>>)> {
+    if policy.git.is_some() && (HostMatch::Exact("github.com").matches(host) || HostMatch::Exact("api.github.com").matches(host)) {
+        return Some((Owner::Github, None)); // methods and paths: the git rules decide
+    }
+    route_providers(policy, host)
+}
+
+/// The route without the GitHub login (also Copilot's own requests to api.github.com).
+fn route_providers(policy: &Policy, host: &str) -> Option<(Owner, Option<Vec<String>>)> {
     let ms = |m: &Option<&'static [&'static str]>| m.map(|m| m.iter().map(|s| s.to_string()).collect());
     for p in &policy.providers {
         if let Some(pr) = provider::get(p) {
@@ -200,9 +214,6 @@ pub fn route(policy: &Policy, host: &str) -> Option<(Owner, Option<Vec<String>>)
         && policy.litellm_host.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(host))
     {
         return Some((Owner::Provider("litellm".into()), None));
-    }
-    if policy.git.is_some() && (HostMatch::Exact("github.com").matches(host) || HostMatch::Exact("api.github.com").matches(host)) {
-        return Some((Owner::Github, None)); // methods and paths: the git rules decide
     }
     for i in &policy.integrations {
         for r in &i.hosts {
@@ -274,11 +285,27 @@ pub fn swap_basic(value: &str, name: &str, placeholder: &str, secrets: &dyn Secr
     Some(format!("Basic {}", b64(&format!("{user}:{real}"))))
 }
 
+fn copilot_credential(policy: &Policy, req: &Request, minted: &Minted) -> bool {
+    policy.providers.iter().any(|p| p == "github-copilot")
+        && req.headers.iter().any(|(k, v)| {
+            let lk = k.to_ascii_lowercase();
+            CRED_HEADERS.contains(&lk.as_str())
+                && v.split_whitespace().last().is_some_and(|t| t == provider::placeholder_of("github-copilot") || minted.get(t).is_some())
+        })
+}
+
 pub fn decide(policy: &Policy, req: &Request, secrets: &dyn Secrets, minted: &Minted) -> Verdict {
     let block = |reason: String| Verdict { allow: false, reason, headers: req.headers.clone() };
-    let Some((owner, methods)) = route(policy, &req.host) else {
+    let Some((mut owner, mut methods)) = route(policy, &req.host) else {
         return block(format!("host {} not allowed", req.host));
     };
+    if owner == Owner::Github && copilot_credential(policy, req, minted) {
+        // Copilot's token exchange on api.github.com carries its own placeholder: the provider's rules
+        match route_providers(policy, &req.host) {
+            Some((o, m)) => (owner, methods) = (o, m),
+            None => return block(format!("host {} not allowed", req.host)),
+        }
+    }
     if let Some(m) = &methods {
         if !m.iter().any(|x| x.eq_ignore_ascii_case(&req.method)) {
             return block(format!("method {} not allowed on {}", req.method, req.host));
@@ -336,6 +363,7 @@ mod tests {
             method: method.into(),
             path: path.into(),
             headers: headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+            body: None,
         }
     }
     fn hdr(v: &Verdict, n: &str) -> Vec<String> {
@@ -474,5 +502,22 @@ mod tests {
         for n in ["Bad", "anthropic", ""] {
             assert!(policy_from_json(&json!({"providers": [], "mode": "strict", "integrations": [{"name": n, "hosts": [], "credential": null}]})).is_err());
         }
+    }
+
+    #[test]
+    fn copilot_exchange_and_github_login_side_by_side() {
+        let mut p = Policy::new(&["github-copilot"], "strict");
+        p.git = Some(GitPolicy { origin: Some("o/r".into()), default_branch: Some("main".into()) });
+        let mut s = secrets();
+        s.insert("github".into(), "ghp_REAL".into());
+        let m = Minted::default();
+        let cop = format!("token {}", provider::placeholder_of("github-copilot"));
+        let v = decide(&p, &req("api.github.com", "GET", &[("Authorization", &cop)], "/copilot_internal/v2/token"), &s, &m);
+        assert!(v.allow && !hdr(&v, "authorization").iter().any(|h| h.contains("ghp_REAL")), "{}", v.reason);
+        let v = decide(&p, &req("api.github.com", "POST", &[("Authorization", &cop)], "/repos/o/r/pulls"), &s, &m);
+        assert!(!v.allow, "the copilot PAT must not write through the provider route");
+        let gh = format!("token {}", provider::placeholder("github"));
+        let v = decide(&p, &req("api.github.com", "POST", &[("Authorization", &gh)], "/repos/o/r/pulls"), &s, &m);
+        assert!(v.allow && hdr(&v, "authorization") == ["token ghp_REAL"], "{}", v.reason);
     }
 }

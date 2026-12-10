@@ -11,7 +11,7 @@ Started as `agentbox proxy` (or `$AGENTBOX_PROXY_EXE`) by `session::start_proxy`
 | `AGENTBOX_READY` | file written once listening |
 | `AGENTBOX_CA_DIR` | the MITM CA (`mitmproxy-ca.pem`, key + cert) |
 | `AGENTBOX_CONFIG_DIR` | where the secrets are |
-| `AGENTBOX_UPSTREAM_CA` | CA bundle for upstream TLS |
+| `AGENTBOX_UPSTREAM_CA` | optional: the whole CA bundle for upstream TLS (public plus a company CA); unset: the public CAs |
 
 The sandbox reaches it only through a unix socket (socat). Rules: `rules::decide` per request:
 host allowed by mode/provider/integration/hosts, method read-only unless allowed, placeholder

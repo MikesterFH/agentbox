@@ -81,6 +81,10 @@ fn free_port() -> u16 {
 }
 
 fn proxy(policy: serde_json::Value, upstream_ca: Option<&str>) -> Proxy {
+    proxy_with(policy, upstream_ca, true)
+}
+
+fn proxy_with(policy: serde_json::Value, upstream_ca: Option<&str>, set_upstream: bool) -> Proxy {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("config");
     std::fs::create_dir_all(cfg.join("secrets")).unwrap();
@@ -94,7 +98,11 @@ fn proxy(policy: serde_json::Value, upstream_ca: Option<&str>) -> Proxy {
     std::fs::write(&up, upstream_ca.unwrap_or(&c)).unwrap();
     let port = free_port();
     let ready = dir.path().join("ready");
-    let child = Command::new(env!("CARGO_BIN_EXE_agentbox"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentbox"));
+    if set_upstream {
+        cmd.env("AGENTBOX_UPSTREAM_CA", &up);
+    }
+    let child = cmd
         .arg("proxy")
         .env("AGENTBOX_CONTRACT", "1")
         .env("AGENTBOX_POLICY", policy.to_string())
@@ -103,7 +111,6 @@ fn proxy(policy: serde_json::Value, upstream_ca: Option<&str>) -> Proxy {
         .env("AGENTBOX_READY", &ready)
         .env("AGENTBOX_CA_DIR", cfg.join("ca"))
         .env("AGENTBOX_CONFIG_DIR", &cfg)
-        .env("AGENTBOX_UPSTREAM_CA", &up)
         .env("HOME", dir.path())
         .spawn()
         .unwrap();
@@ -292,3 +299,14 @@ fn wrong_contract_refused() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("proxy contract 9 is not supported"));
 }
 
+
+#[test]
+fn without_an_upstream_bundle_the_public_cas_are_used() {
+    // no extra CA: the session sets no AGENTBOX_UPSTREAM_CA; the proxy must still start
+    let (port, _pem, seen) = tls_upstream();
+    let p = proxy_with(policy(), None, false);
+    let mut t = tls_client(&p, port);
+    write!(t, "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n").unwrap();
+    assert!(read_all(&mut t).starts_with("HTTP/1.1 502")); // a self-signed stub is not public
+    assert!(seen.lock().unwrap().is_empty());
+}
