@@ -1,0 +1,36 @@
+[package]
+name = "agentbox"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Isolated AI agent sessions behind a credential-swapping proxy"
+# The Python proxy and its tests stay beside the crate until the proxy port (#26).
+exclude = ["src/agentbox", "tests/*.py", "nix", "paseo-plugin", "docs"]
+
+[[bin]]
+name = "agentbox"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+getrandom = "0.3"
+hex = "0.4"
+libc = "0.2"
+rcgen = { version = "0.14", features = ["x509-parser", "pem"] }
+rustix = { version = "1", features = ["fs", "process", "termios", "pty", "net", "stdio", "system"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+signal-hook = "0.3"
+similar = "2"
+tempfile = "3"
+time = "0.3"
+ureq = { version = "3", features = ["json"] }
+
+[dev-dependencies]
+
+[profile.release]
+lto = true
+strip = true
