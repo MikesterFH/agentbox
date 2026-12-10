@@ -30,3 +30,6 @@
   the plugin fails a launch with the hint before Paseo starts anything.
 - **The daemon exits after 10 idle minutes** (no session, no client): it is started on demand by
   any CLI call, so nothing stays resident for nothing.
+- **HTTP/1.1 to the upstreams** (#26): the proxy's upstream client has only the `http1` feature;
+  streamed answers (SSE, chunked) and WebSockets are tested through it (`tests/proxy.rs`), HTTP/2 is
+  not negotiated. shortcut: enable `http2` in hyper-rustls/hyper-util if a provider requires it.
