@@ -171,3 +171,53 @@ fn restore_marker_blocks_the_start() {
     assert_eq!(o.status.code(), Some(2));
     assert!(err(&o).contains("could not restore protected files"), "{}", err(&o));
 }
+
+#[test]
+fn help_lists_the_commands() {
+    let e = env();
+    let out = String::from_utf8_lossy(&e.run(&["--help"]).stdout).into_owned();
+    for c in ["run", "shell", "build", "prefetch", "login", "init", "allow", "models", "doctor", "list", "stop", "rm", "prune", "attach", "detach"] {
+        assert!(out.contains(&format!("\n  {c} ")), "{c} missing: {out}");
+    }
+}
+
+#[test]
+fn login_stores_from_stdin_private_and_doctor_shows_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    e.login("anthropic", "sk-ant-REAL\n");
+    let f = e.home.join(".config/agentbox/secrets/anthropic");
+    assert_eq!(fs::read_to_string(&f).unwrap(), "sk-ant-REAL");
+    assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::metadata(f.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    let o = e.run(&["doctor"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.contains("login anthropic: stored") && out.contains("login github-copilot: missing"), "{out}");
+    assert!(out.contains("backend microvm: no /dev/kvm") && out.contains("backend seatbelt: macOS only"), "{out}");
+    assert!(!out.contains("sk-ant-REAL"));
+}
+
+#[test]
+fn strict_microvm_refused_before_any_build_and_seatbelt_strict_too() {
+    let e = env();
+    e.login("anthropic", "k");
+    let mut c = e.cmd(&["run", "--backend", "microvm", "--mode", "strict", p(&e.project)]);
+    c.env("AGENTBOX_TEST_KVM", "1").env("AGENTBOX_SESSION_BUILD", e.home.join("no-build"));
+    let o = c.output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("strict mode is not supported by the microvm backend"), "{}", err(&o));
+    let mut c = e.cmd(&["run", "--backend", "seatbelt", "--mode", "strict", p(&e.project)]);
+    c.env("AGENTBOX_TEST_HOST_OS", "darwin");
+    let o = c.output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("strict"), "{}", err(&o));
+    assert!(e.records().is_empty());
+}
+
+#[test]
+fn init_global_writes_into_the_config_dir() {
+    let e = env();
+    let o = e.run(&["init", "--global"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(fs::read_to_string(e.home.join(".config/agentbox/config.nix")).unwrap().contains("pkgs"));
+}

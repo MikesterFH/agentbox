@@ -162,6 +162,10 @@ pub fn prepare(a: &StartArgs, may_ask: bool) -> Result<Prepared> {
     let b = nixeval::build_from(pf, pcfg, &s.backend, &cfg.default_mode, Some(&s.key()))?;
     let policy = b.policy()?;
     s.mode = a.mode.clone().unwrap_or_else(|| policy["mode"].as_str().unwrap_or(&cfg.default_mode).to_string());
+    if s.backend == "seatbelt" && s.mode == "strict" {
+        // shortcut: no offline dependency cache on macOS yet; refused before the guard and proxy start
+        bail!(refuse("strict mode is not supported by the seatbelt backend yet; use registries mode"));
+    }
     if let (Some(p), Some(f)) = (&b.project, &b.project_file) {
         let ints: Vec<String> = p.get("integrations").and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default();
         let hosts: Vec<String> = p
