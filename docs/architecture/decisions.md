@@ -15,3 +15,9 @@
   upstream tunnels a CONNECT raw when the first bytes are neither TLS nor HTTP, or when TLS is not
   intercepted. That would let a sandbox talk any protocol to an allowed host past the rules, so the
   patch closes such connections. Upgrading hudsucker means re-applying the patch.
+- **Python removed** (#25): `nix/package.nix` builds the crate with `rustPlatform.buildRustPackage`
+  (same wrapper env as before), `cargo test` runs in its check phase; the templates moved to
+  `templates/`. The proxy is the same binary (`agentbox proxy`), so mitmproxy and the aioquic overlay
+  are gone.
+- **Approval in the e2e test** goes through `script` (a terminal): `agentbox allow` never approves
+  without one, so an agent with a shell cannot approve its own project.

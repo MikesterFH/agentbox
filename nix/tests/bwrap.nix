@@ -83,6 +83,11 @@ pkgs.testers.nixosTest {
     # host config from the home-manager module: default backend bwrap; the project's own agentbox.nix sets strict
     alice("mkdir -p .config/agentbox customer/frontend corp fresh && cp ${hostConfig} .config/agentbox/config.json")
     alice("install -m 644 ${asNix strict} customer/agentbox.nix && install -m 644 ${asNix corp} corp/agentbox.nix")
+    # a project's agentbox.nix starts nothing until the user approved it
+    machine.fail("su - alice -c '" + ab("customer") + " shell customer -- true'")
+    def allow(d):  # asks on a terminal only: an agent cannot approve
+        alice(f"echo y | script -qec \"agentbox allow {d}\" /dev/null")
+    allow("customer"); allow("corp")
     doc = alice("agentbox doctor")
     assert "backend bwrap: available" in doc, doc
     assert alice(f"{ab('customer')} shell customer -- {reg}").strip().endswith("403:000")
@@ -126,6 +131,9 @@ pkgs.testers.nixosTest {
     alice("test ! -e fresh/agentbox.nix && test -e fresh/agentbox.nix.rejected")  # ... and is removed afterwards, kept aside
     # an edit on the host shows up as a diff on the next run, which still starts
     alice('echo >> customer/agentbox.nix; echo "# host edit" >> customer/agentbox.nix')
+    st, out = machine.execute("su - alice -c '" + ab("customer") + " shell customer -- true 2>&1'")  # changed: asks again
+    assert st != 0 and "agentbox allow" in out, (st, out)
+    allow("customer")
     out = alice(f"{ab('customer')} shell customer -- true 2>&1")
     assert "agentbox.nix changed since the last run" in out and "+# host edit" in out, out
 

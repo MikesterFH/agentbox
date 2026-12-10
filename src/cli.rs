@@ -300,8 +300,8 @@ fn login(name: &str, dir: &str) -> i32 {
     }
 }
 
-const TPL_PROJECT: &str = include_str!("agentbox/templates/agentbox.nix");
-const TPL_GLOBAL: &str = include_str!("agentbox/templates/config.nix");
+const TPL_PROJECT: &str = include_str!("../templates/agentbox.nix");
+const TPL_GLOBAL: &str = include_str!("../templates/config.nix");
 
 fn init(global: bool, dir: &str) -> i32 {
     let (target, text) = if global { (nixeval::global_config_path(), TPL_GLOBAL) } else { (Path::new(dir).join(nixeval::PROJECT_FILE), TPL_PROJECT) };

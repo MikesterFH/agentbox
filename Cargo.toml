@@ -4,8 +4,7 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Isolated AI agent sessions behind a credential-swapping proxy"
-# The Python proxy and its tests stay beside the crate until the proxy port (#26).
-exclude = ["third_party", "src/agentbox", "tests/*.py", "nix", "paseo-plugin", "docs"]
+exclude = ["third_party", "nix", "paseo-plugin", "docs"]
 
 [[bin]]
 name = "agentbox"
