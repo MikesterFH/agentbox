@@ -38,6 +38,10 @@ assert lib.checkProject { integrations.p.plugin = { github = "o/r"; rev = "v1"; 
 assert lib.checkProject { integrations.p.plugin = { github = "not-a-repo"; rev = "v1"; hash = "sha256-x"; }; } != [ ];
 assert lib.checkProject { network.hosts = [ { host = "a"; methods = "all"; } ]; } != [ ];
 assert lib.checkProject { network.mode = "open"; } != [ ];
+assert lib.checkProject { mounts = [ "~/src/lib" { source = "/srv/data"; target = "/data"; mode = "rw"; } ]; } == [ ];
+assert lib.checkProject { mounts = [ { source = "/x"; mode = "write"; } ]; } != [ ];
+assert lib.checkProject { mounts = [ { target = "/x"; } ]; } != [ ];
+assert lib.merge { mounts = [ "a" ]; } { mounts = [ "b" ]; } == { mounts = [ "a" "b" ]; };
 assert lib.checkGlobal { packages = [ pkgs.cmake ]; } == [ ];
 assert lib.checkGlobal { integrations.p.plugin = ./.; } == [ ];
 assert lib.checkGlobal { backend = "bwrap"; } == [ "config.nix: unknown key backend" ];
@@ -51,6 +55,7 @@ pkgs.runCommand "config-lib" { nativeBuildInputs = [ pkgs.jq ]; } ''
   env=${session.env}
   test -x $env/bin/hello && test -x $env/bin/jq && test -x $env/bin/git
   jq -e '.mode == "strict" and .hosts == []' $env/policy.json
+  jq -e '. == []' $env/mounts.json
   jq -e '.integrations[] | select(.name == "ado") | .hosts == [{"host":"dev.azure.com","methods":"any"}]
     and .credential == {"type":"token","header":"authorization","scheme":"basic"}' $env/policy.json
   jq -e '.integrations[] | select(.name == "wix") | .credential.type == "oauth"' $env/policy.json
