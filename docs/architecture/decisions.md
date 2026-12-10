@@ -11,3 +11,7 @@
   does not compare against the Python record (no "changed since the last session" warning once).
 - **A Python `guard.state`** (repr format) is refused with "check by hand" instead of parsed.
   shortcut: only matters for a session that crashed right before the upgrade.
+- **hudsucker is vendored and patched** (`third_party/hudsucker`, diff in `third_party/hudsucker.patch`):
+  upstream tunnels a CONNECT raw when the first bytes are neither TLS nor HTTP, or when TLS is not
+  intercepted. That would let a sandbox talk any protocol to an allowed host past the rules, so the
+  patch closes such connections. Upgrading hudsucker means re-applying the patch.

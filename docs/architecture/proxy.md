@@ -17,3 +17,10 @@ The sandbox reaches it only through a unix socket (socat). Rules: `rules::decide
 host allowed by mode/provider/integration/hosts, method read-only unless allowed, placeholder
 swapped for the real credential only when it is the whole credential; github.com goes to
 `gitrules` (push to origin only, PRs and comments on origin).
+
+Implementation (`proxy.rs`): hudsucker with an rcgen CA (the stored CA; old mitmproxy PKCS#1 keys are
+converted). `CONNECT` is decided on the host before any DNS lookup; requests inside are decided by
+`rules::decide` on the CONNECT host (a disagreeing `Host` header is blocked). Upstream TLS trusts only
+`AGENTBOX_UPSTREAM_CA`; a failure is a 502, never a fallback. Copilot's token exchange response is
+rewritten so the sandbox only sees a minted token. OAuth refreshes run on a blocking thread.
+Log lines: `ALLOW|BLOCK <method> <host><path without query>`, `WARN <oauth message>`.

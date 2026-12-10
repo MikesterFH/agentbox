@@ -5,7 +5,7 @@ edition = "2021"
 license = "MIT"
 description = "Isolated AI agent sessions behind a credential-swapping proxy"
 # The Python proxy and its tests stay beside the crate until the proxy port (#26).
-exclude = ["src/agentbox", "tests/*.py", "nix", "paseo-plugin", "docs"]
+exclude = ["third_party", "src/agentbox", "tests/*.py", "nix", "paseo-plugin", "docs"]
 
 [[bin]]
 name = "agentbox"
@@ -17,9 +17,14 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
 hex = "0.4"
+http-body-util = "0.1"
+hudsucker = "0.25"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "aws-lc-rs", "tls12", "logging"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 libc = "0.2"
 rcgen = { version = "0.14", features = ["x509-parser", "pem"] }
 rustix = { version = "1", features = ["fs", "process", "termios", "pty", "net", "stdio", "system"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
@@ -27,10 +32,17 @@ signal-hook = "0.3"
 similar = "2"
 tempfile = "3"
 time = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "io-util", "sync"] }
 ureq = { version = "3", features = ["json"] }
 
 [dev-dependencies]
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
 [profile.release]
 lto = true
 strip = true
+
+[patch.crates-io]
+# raw TCP / TLS passthrough tunnels removed: see third_party/hudsucker.patch
+hudsucker = { path = "third_party/hudsucker" }

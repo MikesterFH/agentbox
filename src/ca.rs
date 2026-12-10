@@ -39,3 +39,37 @@ pub fn pkcs1_to_pkcs8(pkcs1: &[u8]) -> Vec<u8> {
     let alg = tlv(0x30, &[&tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01])[..], &[0x05, 0x00]].concat());
     tlv(0x30, &[&[0x02, 0x01, 0x00][..], &alg, &tlv(0x04, pkcs1)].concat())
 }
+
+/// The CA (key and cert, PEM; the key PKCS#8 or mitmproxy's PKCS#1) as an rcgen issuer.
+pub fn load(pem: &str) -> Result<rcgen::Issuer<'static, KeyPair>> {
+    let block = |tag: &str| -> Option<Vec<u8>> {
+        let begin = format!("-----BEGIN {tag}-----");
+        let i = pem.find(&begin)? + begin.len();
+        let j = pem[i..].find(&format!("-----END {tag}-----"))? + i;
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.decode(pem[i..j].split_whitespace().collect::<String>()).ok()
+    };
+    let key = if let Some(der) = block("PRIVATE KEY") {
+        KeyPair::try_from(der.as_slice())?
+    } else if let Some(der) = block("RSA PRIVATE KEY") {
+        KeyPair::try_from(pkcs1_to_pkcs8(&der).as_slice())?
+    } else if pem.contains("-----BEGIN EC PRIVATE KEY-----") {
+        anyhow::bail!("the CA key is SEC1 (EC PRIVATE KEY); convert it to PKCS#8 with openssl pkcs8 -topk8 -nocrypt")
+    } else {
+        anyhow::bail!("no private key in the CA file")
+    };
+    let c = pem.find("-----BEGIN CERTIFICATE-----").ok_or_else(|| anyhow::anyhow!("no certificate in the CA file"))?;
+    Ok(rcgen::Issuer::from_ca_cert_pem(&pem[c..], key)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_ca_loads() {
+        let (k, c) = generate().unwrap();
+        load(&format!("{k}{c}")).unwrap();
+        assert!(load(&c).is_err());
+    }
+}
