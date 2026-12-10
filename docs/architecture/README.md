@@ -8,6 +8,8 @@ credentials for the real ones. Everything is one Rust binary, `agentbox`.
 |---|---|
 | [modules.md](modules.md) | The crate's modules and who calls whom |
 | [session.md](session.md) | One session from start to end: resolve, approve, build, guard, proxy, sandbox |
+| [backends.md](backends.md) | microvm, bwrap, seatbelt; the sandbox definition |
+| [trust.md](trust.md) | Trust boundaries, logins, files on disk |
 | [proxy.md](proxy.md) | The proxy contract (v1) and its rules |
 | [guard.md](guard.md) | Protected files, nested repos, restore after the session |
 | [api.md](api.md) | The daemon and its JSON-RPC API |
