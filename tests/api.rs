@@ -254,11 +254,13 @@ fn not_approved_project_file() {
     let r = e.call("sessions.create", json!({"args": {"dir": e.project, "backend": "bwrap", "cmd": ["true"]}, "tty": true, "env": e.env_map()}));
     let err = r.unwrap_err();
     assert!(err.starts_with("not_approved|") && err.contains("agentbox allow"), "{err}");
+    assert!(e.call("sandboxes.check", json!({"dir": e.project})).unwrap_err().starts_with("not_approved|"));
     let o = e.run(&["shell", "--backend", "bwrap", e.project.to_str().unwrap(), "--", "true"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("is not approved: run agentbox allow"), "{}", String::from_utf8_lossy(&o.stderr));
     // no agentbox.nix: no question at all
     fs::remove_file(e.project.join("agentbox.nix")).unwrap();
+    assert_eq!(e.call("sandboxes.check", json!({"dir": e.project})).unwrap()["approved"], true);
     assert!(e.run(&["shell", "--backend", "bwrap", e.project.to_str().unwrap(), "--", "true"]).status.success());
 }
 

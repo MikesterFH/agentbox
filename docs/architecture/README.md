@@ -15,6 +15,7 @@ credentials for the real ones. Everything is one Rust binary, `agentbox`.
 | [approval.md](approval.md) | Approving a project's agentbox.nix |
 | [harnesses.md](harnesses.md) | Auto-mode, providers per session, model choice |
 | [clone.md](clone.md) | `run --repo` |
+| [paseo.md](paseo.md) | Paseo plugin: agent and workspace switches |
 | [mounts.md](mounts.md) | Project mounts, blocklist, guard in mounts |
 | [git.md](git.md) | git and the GitHub API through the proxy |
 | [decisions.md](decisions.md) | Decisions and deviations from the spec, with reasons |

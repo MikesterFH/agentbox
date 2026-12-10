@@ -117,6 +117,17 @@ fn dispatch(m: &str, p: &Value, fds: Vec<OwnedFd>) -> Result<Value> {
         "models.list" => Ok(json!(crate::models::list(p["harness"].as_str())?)),
         "sandboxes.list" => sandboxes_list(),
         "sandboxes.remove" => sandboxes_remove(param(p, "target")?, p["harness"].as_str(), p["force"].as_bool().unwrap_or(false)),
+        "sandboxes.check" => {
+            // read-only: is the dir's agentbox.nix approved? (approving stays in the CLI)
+            let dir = PathBuf::from(param(p, "dir")?);
+            match crate::start::approved_project(&dir, false) {
+                Ok((f, _)) => Ok(json!({"approved": true, "file": f})),
+                Err(e) => match e.downcast_ref::<crate::approval::NotApproved>() {
+                    Some(n) => Err(ApiError { code: 1, message: n.to_string(), data: json!({"kind": rpc::NOT_APPROVED, "path": n.0}) }.into()),
+                    None => Err(e),
+                },
+            }
+        }
         "sandboxes.prune" => prune(p["dry_run"].as_bool().unwrap_or(false)),
         "sessions.list" => Ok(json!(registry::sessions().into_iter().filter(|(_, _, r)| *r).map(|(_, s, _)| session_json(&s)).collect::<Vec<_>>())),
         "sessions.create" => create(p, fds),

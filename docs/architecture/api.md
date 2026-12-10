@@ -21,6 +21,7 @@ checks `api` before anything else. Errors: JSON-RPC codes (`-32601`, `-32602`, `
 | `logins.status` | | `{provider: bool}` |
 | `sandboxes.list` | | `[{id, project, kind, clone_name, clone_url, last_used, last_harness, harnesses, bytes, orphaned, restore_failed, sessions}]` |
 | `sandboxes.remove` | `target` (id, clone name, path), `harness?`, `force?` | `{removed}` |
+| `sandboxes.check` | `dir` | `{approved: true, file}` or error `not_approved` (read-only; approving is CLI only) |
 | `sandboxes.prune` | `dry_run?` | `{dry_run, removed: [{what, path}]}` |
 | `sessions.list` | | `[{id, project, harness, backend, started, detached, tty, pid}]` |
 | `sessions.create` | `args: {dir, harness?, backend?, mode?, model?, cmd?}`, `tty`, `detach?`, `rows?`, `cols?`, `repo?`, `name?`, `branch?`, `env?`, `cwd?` | `{id, socket}` |
