@@ -92,6 +92,8 @@ fn bwrap_mounts_with_their_mode_and_guarded_repos() {
     fs::create_dir_all(lib.join(".git/hooks")).unwrap();
     fs::write(lib.join(".envrc"), "use flake").unwrap();
     fs::create_dir_all(&data).unwrap();
+    let deep = lib.join("a/b/c/d/node_modules/e");
+    fs::create_dir_all(deep.join(".git/hooks")).unwrap();
     t.s.mounts = vec![Mount { host: lib.clone(), target: PathBuf::from("/deps/lib"), rw: true }, Mount { host: data.clone(), target: data.clone(), rw: false }];
     let a = argv(&t);
     assert!(pairs(&a, "--bind").contains(&(s(&lib).as_str(), "/deps/lib")));
@@ -99,6 +101,7 @@ fn bwrap_mounts_with_their_mode_and_guarded_repos() {
     let ro = pairs(&a, "--ro-bind");
     assert!(ro.contains(&(s(&lib.join(".git/hooks")).as_str(), "/deps/lib/.git/hooks")), "{ro:?}");
     assert!(ro.contains(&(s(&lib.join(".envrc")).as_str(), "/deps/lib/.envrc")));
+    assert!(ro.contains(&(s(&deep.join(".git/hooks")).as_str(), "/deps/lib/a/b/c/d/node_modules/e/.git/hooks")), "a repo at any depth");
     // after the mount itself, or the mount would cover them
     let i = a.iter().position(|x| x == "/deps/lib").unwrap();
     let j = a.iter().position(|x| x == "/deps/lib/.git/hooks").unwrap();

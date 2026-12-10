@@ -101,27 +101,22 @@ pub fn from_build(b: &crate::nixeval::Build, project: &Path) -> Result<Vec<Mount
     v.as_array().cloned().unwrap_or_default().iter().map(|e| check(e, project)).collect()
 }
 
-/// The git repos in a rw mount: the mount itself and repos up to three levels below it.
-/// shortcut: deeper repos are not guarded; walk further if mounts of whole workspaces show up.
+/// Every git repo in a rw mount, the mount itself included (symlinked dirs are not followed:
+/// they are outside the mount, or reached by their real path).
 pub fn repos_in(root: &Path) -> Vec<PathBuf> {
-    fn walk(d: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
         if std::fs::symlink_metadata(d.join(".git")).is_ok() {
             out.push(d.to_path_buf());
         }
-        if depth == 0 {
-            return;
-        }
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd.flatten() {
-            let n = e.file_name();
-            if n == ".git" || n == "node_modules" || !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
+            if e.file_name() != ".git" && e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&e.path(), out);
             }
-            walk(&e.path(), depth - 1, out);
         }
     }
     let mut out = Vec::new();
-    walk(root, 3, &mut out);
+    walk(root, &mut out);
     out.sort();
     out
 }

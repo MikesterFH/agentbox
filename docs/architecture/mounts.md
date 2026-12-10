@@ -15,6 +15,6 @@ Backends: bwrap `--ro-bind` / `--bind` after the project; Seatbelt `file-read*` 
 `file-read* file-write*` on the subpath; microvm refuses mounts with a message (shortcut: one more
 virtiofs share per mount).
 
-**Guard in rw mounts.** Every git repo in a `rw` mount (the mount and up to three levels below) gets
+**Guard in rw mounts.** Every git repo in a `rw` mount (the mount and every repo below it, at any depth; symlinked dirs are not followed) gets
 the same treatment as the project: protected files read-only in the sandbox (`repo_binds`,
 `repo_denies`) and restored after it (`Guarded.extra_roots`). `.envrc` is protected everywhere.

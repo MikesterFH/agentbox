@@ -21,3 +21,12 @@
   are gone.
 - **Approval in the e2e test** goes through `script` (a terminal): `agentbox allow` never approves
   without one, so an agent with a shell cannot approve its own project.
+- **Default-branch fast-forward via the pushed pack plus Compare** (#35) instead of Compare on
+  `old...new` alone: the new commits are not on GitHub before the push. Unknown default branch →
+  every branch protected (fail closed).
+- **Editing own comments** (`PATCH issues/comments/{id}`) is allowed with commenting (#36): an agent
+  fixing its comment should not need a second one.
+- **`sandboxes.check`** (read-only approval check) was added to the API for the Paseo plugin (#37):
+  the plugin fails a launch with the hint before Paseo starts anything.
+- **The daemon exits after 10 idle minutes** (no session, no client): it is started on demand by
+  any CLI call, so nothing stays resident for nothing.
