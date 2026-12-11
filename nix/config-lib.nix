@@ -49,6 +49,8 @@ let
   config = global: record [ ] ({
     packages = listOf (if global then (f: p: v: if isDerivation v then [ ] else str f p v) else str);
     network = record [ ] { mode = enum [ "registries" "strict" ]; hosts = listOf host; };
+    # "path" (same path, read-only) or { source; target?; mode? }; agentbox checks the paths (blocklist)
+    mounts = listOf (orStr (record [ "source" ] { source = str; target = str; mode = enum [ "ro" "rw" ]; }));
     integrations = f: p: v: if isSet v
       then concatLists (mapAttrsToList (n: integration global n f (at p n)) v)
       else [ "${f}: ${p} must be an attribute set" ];
@@ -71,6 +73,7 @@ in
     in
     g // p
     // lib.optionalAttrs (both "packages") { packages = g.packages or [ ] ++ p.packages or [ ]; }
+    // lib.optionalAttrs (both "mounts") { mounts = g.mounts or [ ] ++ p.mounts or [ ]; }
     // lib.optionalAttrs (both "integrations") { integrations = g.integrations or { } // p.integrations or { }; }
     // lib.optionalAttrs (both "network") {
       network = gn // pn // lib.optionalAttrs (gn ? hosts || pn ? hosts) { hosts = gn.hosts or [ ] ++ pn.hosts or [ ]; };

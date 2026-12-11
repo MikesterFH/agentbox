@@ -11,15 +11,9 @@
     let
       lib = nixpkgs.lib;
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
-      # mitmproxy needs aioquic < 1.3, as nixpkgs' own top-level mitmproxy does.
-      overlay = final: prev: {
-        python3 = prev.python3.override { packageOverrides = f: _: { aioquic = f.aioquic_1_2; }; };
-        python3Packages = final.python3.pkgs;
-      };
       pkgsFor = system: import nixpkgs {
         inherit system;
         config.allowUnfree = true; # claude-code, github-copilot-cli
-        overlays = [ overlay ];
       };
       forAll = f: lib.genAttrs systems (system: f (pkgsFor system));
     in {
@@ -34,9 +28,9 @@
 
       checks = forAll (pkgs:
         let agentbox = self.packages.${pkgs.stdenv.hostPlatform.system}.default; in
-        { pytest = agentbox;
+        { tests = agentbox; # cargo test runs in its checkPhase
           paseo-plugin = pkgs.runCommand "paseo-plugin-test" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
-            node --experimental-strip-types --test ${./paseo-plugin}/server/wrap.test.ts && touch $out
+            node --test ${./paseo-plugin}/server/wrap.test.ts && touch $out
           '';
           config-lib = import ./nix/tests/config-lib.nix { inherit pkgs nixpkgs; };
           # LiteLLM settings reach config.json; without them the key is absent.
@@ -70,7 +64,7 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (pkgs.python3.withPackages (ps: [ ps.mitmproxy ps.pytest ])) pkgs.bubblewrap pkgs.socat ];
+          packages = [ pkgs.cargo pkgs.rustc pkgs.clippy pkgs.rustfmt pkgs.nodejs pkgs.bubblewrap pkgs.socat ];
         };
       });
     };

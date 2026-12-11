@@ -1,1 +1,1 @@
-{ "id": "agentbox", "name": "agentbox", "description": "Runs every agent and terminal in the agentbox sandbox", "requirements": { "paseo": ">=0.17.5" } }
+{"id": "agentbox", "name": "agentbox", "description": "Runs agents, terminals and setup/teardown scripts in the agentbox sandbox, with a switch per agent and per workspace", "requirements": {"paseo": ">=0.17.5"}}

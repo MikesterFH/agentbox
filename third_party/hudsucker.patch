@@ -1,0 +1,92 @@
+diff -ru /tmp/claude-1001/s/633837876962/scratchpad/hud-orig/src/proxy/internal.rs third_party/hudsucker/src/proxy/internal.rs
+--- /tmp/claude-1001/s/633837876962/scratchpad/hud-orig/src/proxy/internal.rs	2026-12-10 15:39:26.910687956 +0100
++++ third_party/hudsucker/src/proxy/internal.rs	2026-12-10 15:41:32.489415052 +0100
+@@ -28,7 +28,7 @@
+     server::conn::auto::Builder as ServerBuilder,
+ };
+ use std::{convert::Infallible, error::Error as StdError, io, net::SocketAddr, sync::Arc};
+-use tokio::{io::AsyncReadExt, net::TcpStream, task::JoinHandle};
++use tokio::{io::AsyncReadExt, task::JoinHandle};
+ use tokio_rustls::{LazyConfigAcceptor, StartHandshake};
+ use tokio_tungstenite::{
+     Connector,
+@@ -187,7 +187,7 @@
+                             };
+ 
+                             let prefix = ArrayPrefix::new(buffer, bytes_read);
+-                            let mut upgraded = Rewind::new(prefix, upgraded);
++                            let upgraded = Rewind::new(prefix, upgraded);
+ 
+                             if self
+                                 .http_handler
+@@ -231,30 +231,7 @@
+                                         .should_intercept_tls(&self.context(), start.client_hello())
+                                         .await
+                                     {
+-                                        let mut server =
+-                                            match TcpStream::connect(authority.as_ref()).await {
+-                                                Ok(server) => server,
+-                                                Err(e) => {
+-                                                    error!(
+-                                                        error = &e as &dyn StdError,
+-                                                        "Failed to connect to {}", authority
+-                                                    );
+-                                                    return;
+-                                                }
+-                                            };
+-
+-                                        if let Err(e) = tokio::io::copy_bidirectional(
+-                                            &mut start.io.rewind(),
+-                                            &mut server,
+-                                        )
+-                                        .await
+-                                        {
+-                                            error!(
+-                                                error = &e as &dyn StdError,
+-                                                "Failed to tunnel to {}", authority
+-                                            );
+-                                        }
+-
++                                        // agentbox patch: no TLS passthrough; every request passes the handler
+                                         return;
+                                     }
+ 
+@@ -307,25 +284,8 @@
+                                 }
+                             }
+ 
+-                            let mut server = match TcpStream::connect(authority.as_ref()).await {
+-                                Ok(server) => server,
+-                                Err(e) => {
+-                                    error!(
+-                                        error = &e as &dyn StdError,
+-                                        "Failed to connect to {}", authority
+-                                    );
+-                                    return;
+-                                }
+-                            };
+-
+-                            if let Err(e) =
+-                                tokio::io::copy_bidirectional(&mut upgraded, &mut server).await
+-                            {
+-                                error!(
+-                                    error = &e as &dyn StdError,
+-                                    "Failed to tunnel to {}", authority
+-                                );
+-                            }
++                            // agentbox patch: never tunnel raw TCP (unknown protocol or not intercepted)
++                            drop(upgraded);
+                         }
+                         Err(e) => error!(error = &e as &dyn StdError, "Upgrade error"),
+                     };
+diff -ru /tmp/claude-1001/s/633837876962/scratchpad/hud-orig/src/tee.rs third_party/hudsucker/src/tee.rs
+--- /tmp/claude-1001/s/633837876962/scratchpad/hud-orig/src/tee.rs	2026-12-10 15:39:26.910687956 +0100
++++ third_party/hudsucker/src/tee.rs	2026-12-10 15:41:32.492489044 +0100
+@@ -23,6 +23,7 @@
+         self.inner
+     }
+ 
++    #[allow(dead_code)] // agentbox patch: only the removed passthrough used it
+     pub(crate) fn rewind(self) -> Rewind<Vec<u8>, T> {
+         Rewind::new(self.prefix, self.inner)
+     }

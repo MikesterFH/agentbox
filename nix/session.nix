@@ -123,6 +123,7 @@ let
     mkdir -p $out/harness
     ln -s ${path}/bin $out/bin
     cp ${json "policy.json" policy} $out/policy.json
+    cp ${json "mounts.json" (cfg.mounts or [ ])} $out/mounts.json
     ${lib.concatStrings (lib.mapAttrsToList (n: h: "cp ${json "${n}.json" (harnessJson n h)} $out/harness/${n}.json\n") harnesses)}
   '';
 in

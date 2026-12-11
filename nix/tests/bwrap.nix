@@ -63,6 +63,14 @@ pkgs.testers.nixosTest {
     alice("head -c 262144 /dev/urandom > rt.in")  # binary, newlines included
     alice(f"{ab('base')} shell --backend bwrap proj -- cat < rt.in > rt.out 2> rt.err && cmp rt.in rt.out")
 
+    # #27: the daemon answers its user only; root can open alice's socket but gets dropped unanswered
+    sock = machine.succeed("find /run/user /tmp -name agentboxd.sock 2>/dev/null | head -1").strip()
+    assert sock, "no daemon socket"
+    machine.succeed("echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{}}' > /tmp/hello.json && chmod 644 /tmp/hello.json")
+    hello = f"timeout 5 ${pkgs.socat}/bin/socat - UNIX-CONNECT:{sock} < /tmp/hello.json; true"
+    assert '"result"' in alice(hello), "alice gets no answer from her daemon"
+    assert machine.succeed(hello).strip() == "", "a foreign UID got an answer"
+
     seen = machine.succeed("cat /tmp/stub.log")
     print(seen)
     assert "auth=Bearer sk-ant-oat01-DUMMYREAL" in seen, "real secret was not swapped in"
@@ -83,6 +91,11 @@ pkgs.testers.nixosTest {
     # host config from the home-manager module: default backend bwrap; the project's own agentbox.nix sets strict
     alice("mkdir -p .config/agentbox customer/frontend corp fresh && cp ${hostConfig} .config/agentbox/config.json")
     alice("install -m 644 ${asNix strict} customer/agentbox.nix && install -m 644 ${asNix corp} corp/agentbox.nix")
+    # a project's agentbox.nix starts nothing until the user approved it
+    machine.fail("su - alice -c '" + ab("customer") + " shell customer -- true'")
+    def allow(d):  # asks on a terminal only: an agent cannot approve
+        alice(f"echo y | script -qec \"agentbox allow {d}\" /dev/null")
+    allow("customer"); allow("corp")
     doc = alice("agentbox doctor")
     assert "backend bwrap: available" in doc, doc
     assert alice(f"{ab('customer')} shell customer -- {reg}").strip().endswith("403:000")
@@ -126,6 +139,9 @@ pkgs.testers.nixosTest {
     alice("test ! -e fresh/agentbox.nix && test -e fresh/agentbox.nix.rejected")  # ... and is removed afterwards, kept aside
     # an edit on the host shows up as a diff on the next run, which still starts
     alice('echo >> customer/agentbox.nix; echo "# host edit" >> customer/agentbox.nix')
+    st, out = machine.execute("su - alice -c '" + ab("customer") + " shell customer -- true 2>&1'")  # changed: asks again
+    assert st != 0 and "agentbox allow" in out, (st, out)
+    allow("customer")
     out = alice(f"{ab('customer')} shell customer -- true 2>&1")
     assert "agentbox.nix changed since the last run" in out and "+# host edit" in out, out
 

@@ -258,14 +258,15 @@ without it.
 
 ## Not covered
 
-Native Windows (use WSL), a microVM on macOS and git push from inside (push
-from the host). The microVM image is built per configuration (`agentbox build`
+Native Windows (use WSL) and a microVM on macOS. git push from inside goes to
+`origin` only, never deleting or rewriting its default branch. The microVM image is built per configuration (`agentbox build`
 warms it).
 
 ## Development
 
 ```sh
-nix develop -c pytest -q                       # unit tests
+nix develop -c cargo test                      # unit and integration tests
+node --test paseo-plugin/server/wrap.test.ts   # Paseo plugin
 nix flake check                                # package + VM end-to-end test (Linux)
 ```
 
