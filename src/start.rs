@@ -326,6 +326,14 @@ pub fn prefetch(dir: &Path) -> Result<i32> {
     )
 }
 
+/// The JSON-RPC error data of a failed start: what kind of refusal, so clients can act on it.
+pub fn err_data(e: &anyhow::Error) -> Value {
+    match e.downcast_ref::<approval::NotApproved>() {
+        Some(n) => json!({"kind": crate::rpc::NOT_APPROVED, "path": n.0}),
+        None => json!({"kind": crate::rpc::REFUSED}),
+    }
+}
+
 pub fn err_text(e: &anyhow::Error) -> String {
     if let Some(r) = e.downcast_ref::<Refused>() {
         return r.0.clone();

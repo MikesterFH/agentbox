@@ -74,7 +74,7 @@ fn serve(s: UnixStream) {
                     Ok(v) => rpc::ok(&id, v),
                     Err(e) => match e.downcast_ref::<ApiError>() {
                         Some(a) => rpc::err(&id, a.code, &a.message, Some(a.data.clone())),
-                        None => rpc::err(&id, 1, &crate::start::err_text(&e), Some(json!({"kind": rpc::REFUSED}))),
+                        None => rpc::err(&id, 1, &crate::start::err_text(&e), Some(crate::start::err_data(&e))),
                     },
                 }
             }
@@ -120,13 +120,7 @@ fn dispatch(m: &str, p: &Value, fds: Vec<OwnedFd>) -> Result<Value> {
         "sandboxes.check" => {
             // read-only: is the dir's agentbox.nix approved? (approving stays in the CLI)
             let dir = PathBuf::from(param(p, "dir")?);
-            match crate::start::approved_project(&dir, false) {
-                Ok((f, _)) => Ok(json!({"approved": true, "file": f})),
-                Err(e) => match e.downcast_ref::<crate::approval::NotApproved>() {
-                    Some(n) => Err(ApiError { code: 1, message: n.to_string(), data: json!({"kind": rpc::NOT_APPROVED, "path": n.0}) }.into()),
-                    None => Err(e),
-                },
-            }
+            crate::start::approved_project(&dir, false).map(|(f, _)| json!({"approved": true, "file": f}))
         }
         "sandboxes.prune" => prune(p["dry_run"].as_bool().unwrap_or(false)),
         "sessions.list" => Ok(json!(registry::sessions().into_iter().filter(|(_, _, r)| *r).map(|(_, s, _)| session_json(&s)).collect::<Vec<_>>())),

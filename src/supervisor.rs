@@ -98,12 +98,8 @@ pub fn main() -> Result<i32> {
     match run(p, &mut fd3) {
         Ok(code) => Ok(code),
         Err(e) => {
-            let data = match e.downcast_ref::<crate::approval::NotApproved>() {
-                Some(n) => json!({"kind": rpc::NOT_APPROVED, "path": n.0}),
-                None => json!({"kind": rpc::REFUSED}),
-            };
             if fd3.is_some() {
-                result(&mut fd3, json!({"error": start::err_text(&e), "data": data}));
+                result(&mut fd3, json!({"error": start::err_text(&e), "data": start::err_data(&e)}));
                 Ok(2)
             } else {
                 Err(e)
