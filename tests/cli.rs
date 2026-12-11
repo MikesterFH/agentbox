@@ -221,3 +221,114 @@ fn init_global_writes_into_the_config_dir() {
     assert!(o.status.success(), "{}", err(&o));
     assert!(fs::read_to_string(e.home.join(".config/agentbox/config.nix")).unwrap().contains("pkgs"));
 }
+
+impl Env {
+    fn with_integrations(&self, ints: Value, skipped: &[&str]) {
+        fs::write(self.build.join("policy.json"), json!({"mode": "registries", "hosts": [], "integrations": ints}).to_string()).unwrap();
+        fs::write(self.build.join("harness/claude-code.json"), json!({"skipped": skipped}).to_string()).unwrap();
+    }
+    fn login_in(&self, name: &str, secret: &str) -> Output {
+        let mut ch = self.cmd(&["login", name, p(&self.project)]).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(secret.as_bytes()).unwrap();
+        ch.wait_with_output().unwrap()
+    }
+}
+
+fn ado() -> Value {
+    json!({"name": "ado", "hosts": [{"host": "dev.azure.com", "methods": "read"}, "vssps.dev.azure.com"],
+           "credential": {"type": "token", "header": "authorization", "scheme": "basic"}})
+}
+
+#[test]
+fn integration_login_shows_the_binding_and_unknown_names_list_integrations() {
+    let e = env();
+    e.with_integrations(json!([ado(), {"name": "plain", "hosts": []}]), &[]);
+    let o = e.login_in("ado", "PAT\n");
+    assert!(o.status.success(), "{}", err(&o));
+    let t = err(&o);
+    assert!(t.contains("dev.azure.com (read), vssps.dev.azure.com (read)") && t.contains("header authorization, scheme basic"), "{t}");
+    assert!(t.contains("the global config") && !t.contains("PAT"), "{t}");
+    let o = e.login_in("nope", "x\n");
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(err(&o).contains("integrations: ado, plain") && err(&o).contains("providers: anthropic"), "{}", err(&o));
+    let o = e.login_in("plain", "x\n");
+    assert!(err(&o).contains("integration plain has no credential"), "{}", err(&o));
+    // no scheme: none shown
+    e.with_integrations(json!([{"name": "k", "hosts": ["h"], "credential": {"type": "token", "header": "x-api-key", "scheme": null}}]), &[]);
+    let o = e.login_in("k", "K\n");
+    assert!(o.status.success() && err(&o).contains("header x-api-key") && !err(&o).contains("scheme"), "{}", err(&o));
+}
+
+#[test]
+fn run_warns_only_for_active_integrations_without_login() {
+    let e = env();
+    e.login("anthropic", "k");
+    let other = |n: &str| {
+        let mut i = ado();
+        i["name"] = json!(n);
+        i
+    };
+    let mut cop = other("cop");
+    cop["harnesses"] = json!(["copilot"]);
+    e.with_integrations(json!([ado(), other("wix"), cop]), &["wix"]);
+    let o = e.run(&["run", "--backend", "bwrap", p(&e.project)]);
+    assert!(o.status.success(), "{}", err(&o));
+    // run goes through the session's PTY: its notes arrive on stdout
+    let t = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(t.contains("integration ado has no login; run agentbox login ado"), "{t}");
+    assert!(t.contains("integration wix has no plugin support in claude-code; skipped"), "{t}");
+    assert!(!t.contains("wix has no login") && !t.contains("cop"), "{t}");
+    assert_eq!(e.records().len(), 1, "the session starts anyway");
+    assert!(e.login_in("ado", "PAT\n").status.success());
+    let o = e.run(&["run", "--backend", "bwrap", p(&e.project)]);
+    assert!(o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("ado has no login"));
+}
+
+#[test]
+fn doctor_reports_each_integration_login() {
+    let e = env();
+    let tok = json!({"type": "token", "header": "authorization"});
+    let i = |n: &str, c: &Value| json!({"name": n, "hosts": ["h"], "credential": c});
+    e.with_integrations(json!([i("have", &tok), i("lack", &tok), i("oa", &json!({"type": "oauth"})), {"name": "plain", "hosts": []}]), &[]);
+    assert!(e.login_in("have", "x\n").status.success());
+    assert!(e.login_in("lack", "x\n").status.success());
+    // the hosts change after the login
+    e.with_integrations(json!([i("have", &tok), {"name": "lack", "hosts": ["other"], "credential": tok}, i("oa", &json!({"type": "oauth"})), {"name": "plain", "hosts": []}]), &[]);
+    let o = e.cmd(&["doctor"]).current_dir(&e.project).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    if out.contains("integrations: skipped (nix not found)") {
+        return;
+    }
+    assert!(out.contains("integration have: login stored"), "{out}");
+    assert!(out.contains("integration lack: login binding changed (run agentbox login lack)"), "{out}");
+    assert!(out.contains("integration oa: login missing") && out.contains("integration plain: no credential"), "{out}");
+}
+
+#[test]
+fn project_integrations_name_the_project_file() {
+    let e = env();
+    if Command::new("script").arg("--version").output().is_err() || Command::new("nix-instantiate").arg("--version").output().is_err() {
+        eprintln!("skipped: no script or nix");
+        return;
+    }
+    e.login("anthropic", "k");
+    let f = e.project.join("agentbox.nix");
+    fs::write(&f, r#"{ ... }: { network = { mode = "strict"; hosts = [ "api.nuget.org" ]; }; integrations.ado = { hosts = [ "dev.azure.com" ]; credential.type = "token"; }; }"#).unwrap();
+    // approve on a terminal (util-linux script), with the test's environment
+    let c = e.cmd(&[]);
+    let mut s = Command::new("script");
+    s.args(["-qec", &format!("{} allow {}", env!("CARGO_BIN_EXE_agentbox"), p(&e.project)), "/dev/null"]).env_clear();
+    for (k, v) in c.get_envs() {
+        s.env(k, v.unwrap());
+    }
+    let mut ch = s.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    ch.stdin.take().unwrap().write_all(b"y\n").unwrap();
+    assert!(String::from_utf8_lossy(&ch.wait_with_output().unwrap().stdout).contains("approved"));
+    e.with_integrations(json!([ado()]), &[]);
+    let o = e.login_in("ado", "PAT\n");
+    assert!(o.status.success() && err(&o).contains(&format!("defined in {} (project file)", f.display())), "{}", err(&o));
+    let o = e.run(&["run", "--backend", "bwrap", p(&e.project)]);
+    let t = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(t.contains(&format!("loaded {}: integrations ado; hosts api.nuget.org; mode strict", f.display())), "{t} {}", err(&o));
+}
